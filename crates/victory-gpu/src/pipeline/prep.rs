@@ -89,6 +89,9 @@ pub struct Controller {
     /// Monotonic token of the last `@pipeprep_finish=<N>` / `@pipeprep_skip=<N>` applied.
     last_finish_token: AtomicU64,
     last_skip_token: AtomicU64,
+    /// The boot wait was let go once only slow pipelines were left
+    /// ([`Controller::release_for_slow`]); a resumed wait is never let go so.
+    released_slow: AtomicBool,
     /// Rate anchor for cheap ETA estimation (`(started, made_at_start)`).
     rate: Mutex<Option<(Instant, u64)>>,
     /// Throttle for status-file writes beside `VICTORY_SKIP_FILE`.
@@ -107,6 +110,7 @@ impl Controller {
             dxcache_capped: AtomicBool::new(false),
             last_finish_token: AtomicU64::new(0),
             last_skip_token: AtomicU64::new(0),
+            released_slow: AtomicBool::new(false),
             rate: Mutex::new(None),
             last_status_write: Mutex::new(None),
         }
@@ -120,6 +124,11 @@ impl Controller {
     #[inline]
     pub fn holding_input(&self) -> bool {
         self.state() == PrepState::Waiting
+    }
+
+    #[inline]
+    pub fn listing_done(&self) -> bool {
+        self.listing_done.load(Ordering::Acquire)
     }
 
     #[inline]
@@ -228,6 +237,36 @@ impl Controller {
         false
     }
 
+    /// The boot wait lets go of title input once only pipelines on the slow
+    /// list are left (`crate::pipeline::make` `next`), once per run: they go
+    /// on in the background, as after a skip. Not for a wait resumed from the
+    /// Mod Menu (the player asked for all of them). True if it let go.
+    pub fn release_for_slow(&self, slow_left: usize) -> bool {
+        if self.released_slow.swap(true, Ordering::AcqRel) {
+            return false;
+        }
+        if self
+            .state
+            .compare_exchange(
+                PrepState::Waiting as u8,
+                PrepState::SkippedBackground as u8,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+        {
+            let snap = self.snapshot();
+            tracing::info!(
+                made = snap.made,
+                total = snap.total,
+                slow_left,
+                "pipelines: boot wait let go, only slow pipelines left; they continue in the background (VICTORY_BOOT_SKIP_SLOW=0: wait for all)"
+            );
+            return true;
+        }
+        false
+    }
+
     /// Mod Menu action `"Finish preparing pipelines now"`: returns to
     /// [`PrepState::Waiting`] (holding input and showing the progress screen)
     /// if pipelines are still pending. Returns `true` if resumed.
@@ -236,6 +275,8 @@ impl Controller {
         if snap.pending == 0 && snap.listing_done {
             return false;
         }
+        // The player asked for all of them: never let go for slow ones now.
+        self.released_slow.store(true, Ordering::Release);
         if self
             .state
             .compare_exchange(
@@ -480,11 +521,11 @@ pub(crate) fn dxcache_cap_mb() -> u64 {
     })
 }
 
-/// Measures `%LOCALAPPDATA%\AMD\DxCache` total size in MiB (`None` if directory
+/// Measures `%LOCALAPPDATA%\AMD\DxcCache` (the D3D12 cache; `DxCache` is D3D11's, 12-09) total size in MiB (`None` if directory
 /// does not exist, e.g. on non-AMD GPUs).
 pub(crate) fn measure_amd_dxcache_mb() -> Option<u64> {
     let local = std::env::var_os("LOCALAPPDATA")?;
-    let dir = PathBuf::from(local).join("AMD").join("DxCache");
+    let dir = PathBuf::from(local).join("AMD").join("DxcCache");
     let entries = std::fs::read_dir(&dir).ok()?;
     let mut total_bytes = 0u64;
     for entry in entries.flatten() {
