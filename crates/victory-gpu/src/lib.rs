@@ -103,6 +103,8 @@ mod igpu_fg;
 #[cfg(windows)]
 mod indirect;
 #[cfg(windows)]
+mod indirect_drops;
+#[cfg(windows)]
 mod masked;
 #[cfg(windows)]
 mod inplace;

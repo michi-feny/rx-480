@@ -23,6 +23,7 @@ use windows::core::Interface;
 use crate::host::{HostList, transition};
 use crate::skip_clear;
 use crate::indirect::uav_barrier;
+use crate::indirect_drops::{self, BIND, BUFFER, CAP, MISMATCH, NOPIPE, SIGNATURE, SKIP};
 use crate::object::This;
 use crate::pipeline::host::{EmulatedMeshPipeline, HostPipeline, Stage};
 
@@ -7973,6 +7974,7 @@ impl State {
         // Skip before the argument clamp can mutate the indirect buffer.
         if crate::pipeline::is_skipped(self.pipeline as This) {
             SKIPPED_BY_LIST.fetch_add(1, Ordering::Relaxed);
+            indirect_drops::note(SKIP);
             #[cfg(feature = "diagnostics")]
             crate::pipeline::note_drop(self.pipeline as This);
             // An indirect dispatch's images are cleared as a direct one's.
@@ -7987,6 +7989,7 @@ impl State {
         }
         if crate::pipeline::is_builder(self.pipeline as This) && !crate::pipeline::builder_runs() {
             SKIPPED_BUILDER.fetch_add(1, Ordering::Relaxed);
+            indirect_drops::note(SKIP);
             return true;
         }
         const DRAW: u32 = 0;
@@ -7995,6 +7998,7 @@ impl State {
         const MESH: u32 = 10;
         // The skip test (`crate::draw_map::skip_draw`) and half-rate shadows (`@half_shadow`): draws only.
         if kind != DISPATCH && (crate::draw_map::skip_draw() || self.skip_half_shadow()) {
+            indirect_drops::note(SKIP);
             return true;
         }
         #[cfg(feature = "diagnostics")]
@@ -8002,6 +8006,7 @@ impl State {
         #[cfg(not(feature = "diagnostics"))]
         let why = |_: &str| {};
         let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
+            indirect_drops::note(NOPIPE);
             crate::pipeline::note_real_drop(self.pipeline as This, "indirect no pipeline");
             #[cfg(feature = "diagnostics")]
             crate::pipeline::note_drop(self.pipeline as This);
@@ -8035,11 +8040,13 @@ impl State {
                 "pipeline mismatch (compute {}, mesh {}, topology {})",
                 p.compute, p.mesh, self.topology
             ));
+            indirect_drops::note(MISMATCH);
             return false;
         }
         let len = u64::from(stride) * u64::from(max.max(1));
         let Some(args) = crate::shadow::find_any(arguments, len) else {
             why("arguments outside title buffers");
+            indirect_drops::note(BUFFER);
             return false;
         };
         let counter = match count {
@@ -8047,6 +8054,7 @@ impl State {
                 Some(s) => Some((s, at)),
                 None => {
                     why("count outside title buffers");
+                    indirect_drops::note(BUFFER);
                     return false;
                 }
             },
@@ -8089,6 +8097,7 @@ impl State {
             let emu = p.mesh_emu.as_ref().expect("mesh_emu");
             let Some(bufs) = crate::host::host().and_then(|h| h.mesh_emu_buffers()) else {
                 why("no mesh emulation buffers");
+                indirect_drops::note(CAP);
                 return false;
             };
             let slot_bytes = match bufs.pingpong.as_ref() {
@@ -8098,6 +8107,7 @@ impl State {
             let capacity = emu.capacity(slot_bytes);
             if capacity == 0 {
                 why("emulated mesh group stride exceeds scratch capacity");
+                indirect_drops::note(CAP);
                 return false;
             }
             // V3 (`VICTORY_DISPATCH_CHECK=1`, default off): one record's groups
@@ -8134,6 +8144,7 @@ impl State {
                 (Some(d), Some(g)) => Some((d, g)),
                 _ => {
                     why("no host signature");
+                    indirect_drops::note(SIGNATURE);
                     return false;
                 }
             }
@@ -8150,12 +8161,14 @@ impl State {
                 Some(s) => Some(s),
                 None => {
                     why("no host signature");
+                    indirect_drops::note(SIGNATURE);
                     return false;
                 }
             }
         };
         if kind == MESH && (mesh_test() == 1 || !mesh_kept(self.pipeline)) {
             why("mesh draws are switched off (VICTORY_MESH_TEST=skip)");
+            indirect_drops::note(SKIP);
             return false;
         }
         // Renderer port 1 (`cool_fox` 2652705a / 76c4a286): arguments (or
@@ -8237,6 +8250,7 @@ impl State {
                     ) {
                         self.emu_cs_flat_binds.truncate(cs_b_start as usize);
                         self.emu_cs_flat_consts.truncate(cs_c_start);
+                        indirect_drops::note(BIND);
                         return false;
                     }
                     let cs_b_len = (self.emu_cs_flat_binds.len() as u32 - cs_b_start) as u16;
@@ -8271,6 +8285,7 @@ impl State {
                         &emu.cs_stage,
                         &mut BindTarget::Immediate { dst_compute: true },
                     ) {
+                        indirect_drops::note(BIND);
                         return false;
                     }
                     None
@@ -8287,6 +8302,7 @@ impl State {
                         if !self.bind_stage(list, stage, false, &mut BindTarget::CaptureArena) {
                             self.emu_flat_binds.truncate(b_start as usize);
                             self.emu_flat_consts.truncate(c_start);
+                            indirect_drops::note(BIND);
                             if let Some(cs) = deferred_cs {
                                 self.emu_cs_flat_binds.truncate(cs.cs_flat_binds.0 as usize);
                             }
@@ -8299,6 +8315,7 @@ impl State {
                     let mut gfx_binds = Vec::with_capacity(8);
                     for stage in &p.stages {
                         if !self.bind_stage(list, stage, false, &mut BindTarget::Capture(&mut gfx_binds)) {
+                            indirect_drops::note(BIND);
                             return false;
                         }
                     }
@@ -8549,6 +8566,7 @@ impl State {
                 };
                 let Some(bounded) = bounded else {
                     why("not bounded (no clamp, or arguments not 4-byte aligned)");
+                    indirect_drops::note(BUFFER);
                     return false;
                 };
                 self.host_pipeline = 0;
@@ -8665,6 +8683,7 @@ impl State {
                         &emu.cs_stage,
                         &mut BindTarget::Immediate { dst_compute: true },
                     ) {
+                        indirect_drops::note(BIND);
                         return false;
                     }
                     if crate::toggled!("VICTORY_MESH_BATCH_SYNC") {
@@ -8683,6 +8702,7 @@ impl State {
                             if !self.bind_stage(list, stage, false, &mut BindTarget::CaptureArena) {
                                 self.emu_flat_binds.truncate(b_start as usize);
                                 self.emu_flat_consts.truncate(c_start);
+                                indirect_drops::note(BIND);
                                 return false;
                             }
                         }
@@ -8697,6 +8717,7 @@ impl State {
                                 false,
                                 &mut BindTarget::Capture(&mut gfx_binds),
                             ) {
+                                indirect_drops::note(BIND);
                                 return false;
                             }
                         }
@@ -8838,6 +8859,7 @@ impl State {
                     &emu.cs_stage,
                     &mut BindTarget::Immediate { dst_compute: true },
                 ) {
+                    indirect_drops::note(BIND);
                     return false;
                 }
                 list.twins_written();
@@ -8883,6 +8905,7 @@ impl State {
                         false,
                         &mut BindTarget::Immediate { dst_compute: false },
                     ) {
+                        indirect_drops::note(BIND);
                         // SAFETY: restore scratch buffer to UNORDERED_ACCESS between commands.
                         unsafe {
                             l.ResourceBarrier(&[transition(
@@ -8953,6 +8976,7 @@ impl State {
             self.flush_emu_batch(list);
             let Some(bufs) = crate::host::host().and_then(|h| h.mesh_emu_buffers()) else {
                 why("no mesh emulation buffers");
+                indirect_drops::note(CAP);
                 return false;
             };
             list.emu_slot_to_uav(0, bufs);
@@ -8960,6 +8984,7 @@ impl State {
             let capacity = emu.capacity(bufs.out_size);
             if capacity == 0 {
                 why("emulated mesh group stride exceeds scratch capacity");
+                indirect_drops::note(CAP);
                 return false;
             }
             // V3 (`VICTORY_DISPATCH_CHECK=1`, default off): `max` records of
@@ -8972,6 +8997,7 @@ impl State {
             }
             if !crate::indirect::mesh_emu_meta(list, bufs.meta_gpu, 0, emu.max_primitives * 3) {
                 why("no mesh emulation meta shader");
+                indirect_drops::note(CAP);
                 return false;
             }
             self.host_pipeline = 0;
@@ -8998,6 +9024,7 @@ impl State {
                 &emu.cs_stage,
                 &mut BindTarget::Immediate { dst_compute: true },
             ) {
+                indirect_drops::note(BIND);
                 return false;
             }
             list.twins_written();
@@ -9031,6 +9058,7 @@ impl State {
                 self.host_pipeline = 0;
                 self.host_roots[1] = 0;
                 why("no mesh emulation meta shader");
+                indirect_drops::note(CAP);
                 return false;
             }
             self.host_pipeline = 0;
@@ -9085,6 +9113,7 @@ impl State {
                             ),
                         ]);
                     }
+                    indirect_drops::note(BIND);
                     return false;
                 }
             }
@@ -9164,6 +9193,7 @@ impl State {
         }
         self.flush_emu_batch(list);
         let Some(signature) = signature else {
+            indirect_drops::note(SIGNATURE);
             return false;
         };
         let ran = match kind {
@@ -9174,6 +9204,7 @@ impl State {
         };
         if !ran {
             why("prepare failed");
+            indirect_drops::note(BIND);
             return false;
         }
         #[cfg(feature = "diagnostics")]
