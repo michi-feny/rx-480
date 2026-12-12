@@ -671,18 +671,23 @@ fn translate_plain(container: &[u8]) -> Result<HostShader, ShaderError> {
         .part(FourCC::DXIL)
         .or(c.part(FourCC::ACCC))
         .ok_or(ShaderError::Malformed("no DXIL part"))?;
-    let native = crate::native_programs(dxil.data)?
-        .into_iter()
-        .find(|p| {
-            matches!(
-                p.stage,
-                HwStage::Vs | HwStage::Ps | HwStage::Cs | HwStage::Ms
-            )
-        })
-        .ok_or(ShaderError::Unsupported {
+    // The exit for a container whose programs the host cannot run (its only
+    // programs are merged or geometry stages, say): counted by the N11 probe
+    // (`crate::uebersetzung`) when `VICTORY_SHADERSONDE=1`.
+    let mut programme = crate::native_programs(dxil.data)?;
+    let Some(at) = programme.iter().position(|p| {
+        matches!(
+            p.stage,
+            HwStage::Vs | HwStage::Ps | HwStage::Cs | HwStage::Ms
+        )
+    }) else {
+        crate::uebersetzung::fehlt(container, dxil, &programme);
+        return Err(ShaderError::Unsupported {
             offset: 0,
             what: "a container without a vertex, pixel, compute or mesh program",
-        })?;
+        });
+    };
+    let native = programme.swap_remove(at);
     let p = crate::spill::build(&native)?;
     // Structurisation first: tracing per-lane descriptors needs it (its
     // failure is reported after the earlier stages').

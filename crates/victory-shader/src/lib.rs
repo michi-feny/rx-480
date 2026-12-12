@@ -18,6 +18,9 @@ pub mod native;
 pub mod resource;
 pub mod spill;
 pub mod structure;
+/// N11 probe: programs the translator leaves without a result (off unless
+/// `VICTORY_SHADERSONDE=1`). Does not change a translation.
+pub mod uebersetzung;
 // N8-v2: a count per program kind of what `emit::translate` is asked for.
 pub mod n8b_zaehler;
 

@@ -201,6 +201,13 @@ pub fn warm(paths: Vec<PathBuf>, file: &Path, jobs: Option<usize>, wave: Option<
                                 continue;
                             };
                             let hash = blake3::hash(&bytes).to_hex()[..16].to_owned();
+                            // The N11 probe (`VICTORY_SHADERSONDE=1`) names a refused
+                            // container by this hash and its archive record.
+                            victory_shader::uebersetzung::set_label(
+                                &hash,
+                                job.name().unwrap_or(""),
+                                Some(job.offset()),
+                            );
                             if limit.is_some_and(|n| began.elapsed().as_secs() >= n) {
                                 counts[3].fetch_add(1, Ordering::Relaxed);
                                 break;
@@ -514,6 +521,9 @@ fn translate(
     // The hash a run's log names the shader by (`hash=` in "first bind",
     // "shader does not translate", "host pipeline refused").
     let hash = blake3::hash(&bytes).to_hex()[..16].to_owned();
+    // The N11 probe (`VICTORY_SHADERSONDE=1`) names a refused container by
+    // this hash and by its archive record (name, offset).
+    victory_shader::uebersetzung::set_label(&hash, source.name().unwrap_or(""), Some(source.offset()));
     // Diagnostics: `VICTORY_TRANSLATE_ONLY=<hash prefix>,...` translates
     // those containers alone.
     static ONLY: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();

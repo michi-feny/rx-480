@@ -35,6 +35,25 @@ impl Source<'_> {
             Source::Packed(r) => format!("@{:#x} {}", r.offset, r.name.unwrap_or("?")),
         }
     }
+
+    /// The archive record's offset in the file (what [`label`] names after `@`).
+    ///
+    /// [`label`]: Source::label
+    pub(crate) fn offset(&self) -> usize {
+        match self {
+            Source::Raw { offset, .. } => *offset,
+            Source::Packed(r) => r.offset,
+        }
+    }
+
+    /// The record's name (`GS_VoxelizeGeneric_f406ea93_Wrapped`), if the bytes
+    /// before it read as one.
+    pub(crate) fn name(&self) -> Option<&str> {
+        match self {
+            Source::Raw { .. } => None,
+            Source::Packed(r) => r.name,
+        }
+    }
 }
 
 /// The packed records of SGD5 data, and every container stored as is (the
