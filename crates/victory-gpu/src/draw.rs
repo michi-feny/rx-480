@@ -2106,6 +2106,20 @@ impl State {
         }
         EMU_FLUSH_STATS[0].fetch_add(1, Ordering::Relaxed);
         EMU_FLUSH_STATS[1].fetch_add(self.emu_batch.len() as u64, Ordering::Relaxed);
+        let plan = crate::mesh_fallback::plan();
+        if !plan.bind {
+            // `VICTORY_FALLBACK_MODE=bare`: the batch is dropped without a
+            // command, so a hang that stays is not caused by our commands.
+            crate::mesh_fallback::saved_commands(2 * self.emu_batch.len() as u64);
+            self.emu_batch.clear();
+            self.emu_packed = false;
+            self.emu_packed_est = 0;
+            self.emu_flat_binds.clear();
+            self.emu_flat_consts.clear();
+            self.emu_cs_flat_binds.clear();
+            self.emu_cs_flat_consts.clear();
+            return;
+        }
         if let Some(map) = emu_flush_why() {
             let at = std::panic::Location::caller();
             let file = at.file().rsplit(['/', '\\']).next().unwrap_or(at.file());
@@ -2246,11 +2260,13 @@ impl State {
                     self.state_cache.clear_root_slot(true, cs_i.cs_out_uav_param);
                     #[cfg(feature = "diagnostics")]
                     list.note_timing(|| "emucs_indirect packed".to_owned());
-                    if run_len > 1 {
-                        let sig = cs_i.disp_sig_64.as_ref().expect("checked above");
-                        l.ExecuteIndirect(sig, run_len, bounded_i, cs_i.cs_offset, None, 0);
-                    } else {
-                        l.ExecuteIndirect(&cs_i.disp_sig, 1, bounded_i, cs_i.cs_offset, None, 0);
+                    if plan.compute {
+                        if run_len > 1 {
+                            let sig = cs_i.disp_sig_64.as_ref().expect("checked above");
+                            l.ExecuteIndirect(sig, run_len, bounded_i, cs_i.cs_offset, None, 0);
+                        } else {
+                            l.ExecuteIndirect(&cs_i.disp_sig, 1, bounded_i, cs_i.cs_offset, None, 0);
+                        }
                     }
                 }
                 cs_ei_count += 1;
@@ -2322,6 +2338,13 @@ impl State {
         let mut i = 0;
         while i < batch.len() {
             let d = &batch[i];
+            if !plan.draw {
+                // `VICTORY_FALLBACK_MODE=compute`: the compute pass of this
+                // batch ran, the draws that read it stay out.
+                crate::mesh_fallback::saved_commands(1);
+                i += 1;
+                continue;
+            }
             let gfx_root_raw = d.gfx_root.as_raw() as usize;
             let gfx_pso_raw = d.gfx_pso.as_raw() as usize;
             let mut j = i + 1;
@@ -6083,6 +6106,15 @@ impl State {
         #[cfg(feature = "diagnostics")]
         self.trace("mesh", x, 0);
         if let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This)
+            && p.mesh_stub
+        {
+            // `VICTORY_MESH_FALLBACK=1`: the pipeline was kept although its
+            // emulation could not be built. Its draws are counted and record
+            // nothing - the geometry they would have drawn never existed.
+            crate::mesh_fallback::used(0);
+            return;
+        }
+        if let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This)
             && let Some(emu) = &p.mesh_emu
         {
             if !self.dispatch_emulated_mesh(list, p, emu, x) {
@@ -6155,6 +6187,19 @@ impl State {
             return false;
         }
         if x == 0 {
+            return true;
+        }
+        // `VICTORY_FALLBACK_MODE`: which part of an emulated mesh draw is
+        // recorded. One switch for the thirteen of the `cool_fox` tree; `off`
+        // is this tree without the switch.
+        let plan = crate::mesh_fallback::plan();
+        crate::mesh_fallback::trace_arm();
+        // The `fallback:` counter: one use a draw, and what the mode kept out.
+        crate::mesh_fallback::used(if plan.bind { 0 } else { 2 });
+        if !plan.bind {
+            // `bare`: no slot is claimed and no command is recorded - a list
+            // that still hangs then hangs on the holding itself, not on a
+            // command of ours.
             return true;
         }
         #[cfg(feature = "diagnostics")]
@@ -6456,12 +6501,55 @@ impl State {
                 self.state_cache.clear_root_slot(true, emu.cs_meta_uav_param);
                 #[cfg(feature = "diagnostics")]
                 list.note_timing(|| self.op_text(format!("emucs_direct {chunk}"), false));
-                l.Dispatch(chunk, 1, 1);
+                if plan.compute {
+                    l.Dispatch(chunk, 1, 1);
+                }
                 l.ResourceBarrier(&[transition(
                     &bufs.out_buf,
                     D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                     crate::host::emu_read_state(),
                 )]);
+            }
+            if crate::mesh_fallback::readback_on() {
+                // `VICTORY_MESH_READBACK=1`: the start of what the compute pass
+                // wrote, copied back for a look (the default batched path does
+                // not come through here; see the report).
+                let read = crate::host::emu_read_state();
+                // SAFETY: an open list; the scratch buffer is put back into the
+                // state the draw after it expects.
+                unsafe {
+                    l.ResourceBarrier(&[transition(
+                        &bufs.out_buf,
+                        read,
+                        D3D12_RESOURCE_STATE_COPY_SOURCE,
+                    )]);
+                    crate::mesh_fallback::readback_keep(
+                        list,
+                        &bufs.out_buf,
+                        u64::from(chunk) * emu.group_bytes(),
+                        chunk,
+                    );
+                    l.ResourceBarrier(&[transition(
+                        &bufs.out_buf,
+                        D3D12_RESOURCE_STATE_COPY_SOURCE,
+                        read,
+                    )]);
+                }
+            }
+            if !plan.draw {
+                // `VICTORY_FALLBACK_MODE=compute`: the compute pass ran, the
+                // draw that reads it stays out. Back to what the next dispatch
+                // writes into first.
+                crate::mesh_fallback::saved_commands(1);
+                unsafe {
+                    l.ResourceBarrier(&[transition(
+                        &bufs.out_buf,
+                        crate::host::emu_read_state(),
+                        D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                    )]);
+                }
+                done += chunk;
+                continue;
             }
             let tested = if self.depth_state == DEPTH_READ {
                 self.depth
@@ -7829,6 +7917,21 @@ impl State {
             None => None,
         };
         let is_emu_mesh = kind == MESH && p.mesh_emu.is_some();
+        if kind == MESH && p.mesh_stub {
+            // `VICTORY_MESH_FALLBACK=1`: the pipeline exists, its geometry does
+            // not; the draw is counted and records nothing.
+            crate::mesh_fallback::used(0);
+            return true;
+        }
+        let plan = crate::mesh_fallback::plan();
+        if is_emu_mesh {
+            crate::mesh_fallback::trace_arm();
+            crate::mesh_fallback::used(if plan.bind { 0 } else { 2 });
+        }
+        if is_emu_mesh && !plan.bind {
+            // `VICTORY_FALLBACK_MODE=bare`: nothing of this dispatch is recorded.
+            return true;
+        }
         let _pp = crate::prep_parts::Scope::rec(if is_emu_mesh {
             crate::prep_parts::Part::RecMeshFallback
         } else {
@@ -8467,7 +8570,9 @@ impl State {
                         }
                         #[cfg(feature = "diagnostics")]
                         list.note_timing(|| self.op_text(format!("emucs_indirect batch({slot})"), false));
-                        l.ExecuteIndirect(&dispatch_sig, 1, &bounded, at, None, 0);
+                        if plan.compute {
+                            l.ExecuteIndirect(&dispatch_sig, 1, &bounded, at, None, 0);
+                        }
                     }
                     #[cfg(feature = "diagnostics")]
                     let note = self.op_text(
@@ -8655,7 +8760,9 @@ impl State {
                 }
                 let q = crate::draw_map::query_begin(l);
                 // SAFETY: open list with pass-through VS SRV, pre-clamped DrawArguments at `at + draw_sub`.
-                unsafe { l.ExecuteIndirect(&draw_sig, 1, &bounded, at + draw_sub, None, 0) };
+                if plan.draw {
+                    unsafe { l.ExecuteIndirect(&draw_sig, 1, &bounded, at + draw_sub, None, 0) };
+                }
                 crate::draw_map::query_end(l, q);
                 self.mesh_scissor(list, false);
                 // SAFETY: restore scratch buffer to UNORDERED_ACCESS.
@@ -8744,6 +8851,11 @@ impl State {
                 self.state_cache.clear_root_slot(true, emu.cs_meta_uav_param);
                 #[cfg(feature = "diagnostics")]
                 list.note_timing(|| self.op_text("emucs_indirect multi".to_owned(), false));
+                if !plan.compute {
+                    // `VICTORY_FALLBACK_MODE=draw`: without the mesh stage the
+                    // clamp after it has nothing to read.
+                    return false;
+                }
                 l.ExecuteIndirect(
                     &dispatch_sig,
                     max,
@@ -8845,7 +8957,9 @@ impl State {
             };
             let q = crate::draw_map::query_begin(l);
             // SAFETY: open list, pass-through VS SRV + indirect draw args + TRIANGLELIST topology set.
-            unsafe { l.ExecuteIndirect(&draw_sig, 1, &bufs.meta_buf, draw_at, None, 0) };
+            if plan.draw {
+                unsafe { l.ExecuteIndirect(&draw_sig, 1, &bufs.meta_buf, draw_at, None, 0) };
+            }
             crate::draw_map::query_end(l, q);
             self.mesh_scissor(list, false);
             // SAFETY: restore scratch buffers to UNORDERED_ACCESS.

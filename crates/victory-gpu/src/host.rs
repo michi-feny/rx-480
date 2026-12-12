@@ -88,10 +88,28 @@ pub(crate) fn read_live_mesh_batch(text: &str) {
 fn mesh_slot_bytes(slots: usize) -> u64 {
     static MB: OnceLock<Option<u64>> = OnceLock::new();
     let set = *MB.get_or_init(|| std::env::var("VICTORY_MESH_SLOT_MB").ok()?.trim().parse::<u64>().ok());
-    match set {
+    let bytes = match set {
         Some(mb) => mb.clamp(8, 64) << 20,
         None if slots <= 1 => 32 << 20,
         None => 8 << 20,
+    };
+    // `VICTORY_MESH_CAP_MB`: a ceiling for the scratch the emulated mesh path
+    // keeps on the card (run S said "the card has no room" 582 times). A slot
+    // that does not fit takes fewer groups per pass and chunks the draw; the
+    // picture stays the same, only in more passes. Default: no ceiling.
+    match crate::mesh_fallback::cap_bytes() {
+        Some(cap) if cap < bytes => {
+            static SAID: OnceLock<()> = OnceLock::new();
+            SAID.get_or_init(|| {
+                tracing::info!(
+                    asked_mb = bytes >> 20,
+                    cap_mb = cap >> 20,
+                    "emulated mesh slot capped (VICTORY_MESH_CAP_MB)"
+                );
+            });
+            cap
+        }
+        _ => bytes,
     }
 }
 
@@ -13745,6 +13763,18 @@ impl Host {
     /// given memory ahead of the list that uploads them).
     pub(crate) fn queue(&self) -> &ID3D12CommandQueue {
         &self.queue
+    }
+
+    /// The fence value the card has finished (`VICTORY_MESH_READBACK` reads a
+    /// copy back once this is past what the copy was submitted with).
+    pub(crate) fn completed(&self) -> u64 {
+        // SAFETY: the fence is alive as long as the host is.
+        unsafe { self.fence.GetCompletedValue() }
+    }
+
+    /// The fence value the last submission was made with.
+    pub(crate) fn submitted_value(&self) -> u64 {
+        *self.submitted.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// A buffer in the upload heap, mapped for writing.

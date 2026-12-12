@@ -758,6 +758,9 @@ extern "system" fn list_type(this: This) -> u32 {
     unsafe { (*this.cast::<List>()).kind }
 }
 extern "system" fn close(this: This) -> HRESULT {
+    // `VICTORY_TRACE_AFTER_MESH=1`: says which call the title makes after the
+    // first command our emulated mesh path records (off: one atomic read).
+    crate::mesh_fallback::trace_call("list Close");
     let _called = crate::timeline::span("the title's Close");
     #[cfg(windows)]
     with_state(this, |host, state| {
@@ -774,6 +777,7 @@ extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT
     if allocator.is_null() {
         return E_INVALIDARG;
     }
+    crate::mesh_fallback::trace_call("list Reset");
     let _called = crate::timeline::span("the title's list Reset");
     // A wait recorded and never submitted goes with the recording.
     VALUE_WAITS

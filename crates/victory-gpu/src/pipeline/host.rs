@@ -449,6 +449,10 @@ pub(crate) struct HostPipeline {
     pub(crate) stages: Vec<Stage>,
     /// Present when `mesh` is lowered to compute + pass-through VS (`MeshShaderTier == 0`).
     pub(crate) mesh_emu: Option<EmulatedMeshPipeline>,
+    /// `VICTORY_MESH_FALLBACK=1`: a mesh pipeline whose emulation could not be
+    /// built is kept without one ([`crate::mesh_fallback::Outcome`]): it exists
+    /// so the title keeps its own path, and its draws record no geometry.
+    pub(crate) mesh_stub: bool,
     /// The vertex buffer slots it reads (bit per slot).
     pub(crate) slots: u32,
     pub(crate) inputs: Vec<Input>,
@@ -779,6 +783,122 @@ fn add_stage_bindings(
     Some(stage)
 }
 
+/// `VICTORY_MESH_FALLBACK=1`: the simple replacement path for a mesh pipeline
+/// whose emulation could not be built ([`crate::mesh_fallback::Outcome`]).
+///
+/// The pipeline is kept with its pixel stage alone: no vertex and no mesh
+/// stage, so its draws rasterise nothing and the geometry is missing. That is
+/// all this can do â€” the mesh stage's output never existed â€” but the pipeline
+/// is there, so the title's own draw sequence goes on instead of being handed
+/// a refused pipeline. `None` when even this one is refused.
+fn mesh_stub_pipeline(
+    host: &crate::host::Host,
+    shaders: &[Arc<Shader>],
+    g: &GraphicsState,
+    ps: Option<&Arc<Shader>>,
+) -> Option<HostPipeline> {
+    let depth_bounds = resolve_depth_bounds(host, g);
+    let rasterizer = sanitize_rasterizer(host, g);
+    let blend = sanitize_blend(host, g);
+    let mut params: Vec<D3D12_ROOT_PARAMETER1> = Vec::new();
+    let mut ranges: Vec<Box<D3D12_DESCRIPTOR_RANGE1>> = Vec::new();
+    let mut samplers = Vec::new();
+    let mut stages = Vec::new();
+    let ps_code = match ps {
+        Some(ps) => {
+            stages.push(add_stage_bindings(
+                ps,
+                D3D12_SHADER_VISIBILITY_PIXEL,
+                false,
+                &mut params,
+                &mut ranges,
+                &mut samplers,
+            )?);
+            let t = &ps.translated()?.host;
+            D3D12_SHADER_BYTECODE {
+                pShaderBytecode: t.dxil.as_ptr().cast(),
+                BytecodeLength: t.dxil.len(),
+            }
+        }
+        None => D3D12_SHADER_BYTECODE::default(),
+    };
+    let (root, root_blob) = root_signature(&host.device, &params, &samplers, false).ok()?;
+    let desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC {
+        // SAFETY: borrowed pointer the description never releases.
+        pRootSignature: unsafe { std::mem::transmute_copy(&root) },
+        PS: ps_code,
+        BlendState: blend,
+        SampleMask: g.sample_mask,
+        RasterizerState: rasterizer,
+        DepthStencilState: g.depth,
+        InputLayout: D3D12_INPUT_LAYOUT_DESC::default(),
+        IBStripCutValue: g.strip_cut,
+        PrimitiveTopologyType: D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
+        NumRenderTargets: g.targets.NumRenderTargets,
+        RTVFormats: g.targets.RTFormats,
+        DSVFormat: g.depth_format,
+        SampleDesc: g.samples,
+        ..Default::default()
+    };
+    let name = super::library::name(
+        "mesh-stub-gfx",
+        &root_blob,
+        &[&code_bytes(&ps_code)],
+        &format!("{} db={depth_bounds}", g.describe()),
+    );
+    let made = if depth_bounds {
+        graphics_depth_bounds_pipeline(&host.device, &root, &desc, g.depth1(), &name)
+    } else {
+        super::library::pipeline(
+            &name,
+            // SAFETY: description points at live data.
+            |library, name| unsafe { library.LoadGraphicsPipeline(name, &desc) },
+            // SAFETY: as above.
+            || unsafe { host.device.CreateGraphicsPipelineState(&desc) },
+        )
+    };
+    let pso = match made {
+        Ok(pso) => pso,
+        Err(e) => {
+            tracing::warn!(error = %e, ?shaders, "mesh stub pipeline refused");
+            return None;
+        }
+    };
+    crate::host::name(&pso, || format!("{shaders:?} (mesh stub)"));
+    Some(HostPipeline {
+        compute: false,
+        mesh: true,
+        pso,
+        replaced_pso: None,
+        root,
+        stages,
+        mesh_emu: None,
+        mesh_stub: true,
+        slots: 0,
+        inputs: Vec::new(),
+        rects: false,
+        name: format!("{shaders:?}"),
+        state: format_state(g, depth_bounds),
+    })
+}
+
+/// [`mesh_stub_pipeline`] for a failed emulated mesh rebuild, when
+/// `VICTORY_MESH_FALLBACK` keeps the pipeline (`None`: refused as before).
+fn mesh_stub_after_failure(
+    host: &crate::host::Host,
+    shaders: &[Arc<Shader>],
+    g: &GraphicsState,
+    ps: Option<&Arc<Shader>>,
+) -> Option<HostPipeline> {
+    crate::mesh_fallback::build_outcome(crate::mesh_fallback::BuildFailure::Compute)?;
+    let stub = mesh_stub_pipeline(host, shaders, g, ps)?;
+    tracing::warn!(
+        ?shaders,
+        "the emulated mesh stage was refused: the pipeline is kept as a stub (VICTORY_MESH_FALLBACK)"
+    );
+    Some(stub)
+}
+
 impl HostPipeline {
     /// A host pipeline for vertex and pixel shaders with the graphics
     /// state `g`, or for one compute shader.
@@ -825,6 +945,20 @@ impl HostPipeline {
             .and_then(|t| t.host.mesh_emulation.clone());
         let host = host()?;
         if mesh.is_some() && !host.mesh_shaders() && emu.is_none() {
+            // `VICTORY_MESH_FALLBACK=1`: this shader has no mesh lowering, so
+            // the fallback cannot be built at all - keep the pipeline as a
+            // stub instead of refusing it.
+            if crate::mesh_fallback::build_outcome(crate::mesh_fallback::BuildFailure::Lowering)
+                .is_some()
+                && let Some(g) = g
+                && let Some(stub) = mesh_stub_pipeline(&host, shaders, g, find("pixel"))
+            {
+                tracing::warn!(
+                    ?shaders,
+                    "no mesh lowering for this shader: the pipeline is kept as a stub (VICTORY_MESH_FALLBACK)"
+                );
+                return Some(stub);
+            }
             return refuse("the host GPU has no mesh shaders (or no shader model 6.6)", shaders);
         }
 
@@ -913,6 +1047,11 @@ impl HostPipeline {
                     Ok(root) => root,
                     Err(e) => {
                         tracing::warn!(error = %e, ?shaders, "host emulated-mesh compute root refused");
+                        if let Some(stub) =
+                            mesh_stub_after_failure(&host, shaders, g, find("pixel"))
+                        {
+                            return Some(stub);
+                        }
                         return None;
                     }
                 };
@@ -943,6 +1082,9 @@ impl HostPipeline {
                 Err(e) => {
                     tracing::warn!(error = %e, ?shaders, "host emulated-mesh compute pipeline refused");
                     host.log_messages();
+                    if let Some(stub) = mesh_stub_after_failure(&host, shaders, g, find("pixel")) {
+                        return Some(stub);
+                    }
                     return None;
                 }
             };
@@ -1178,6 +1320,7 @@ impl HostPipeline {
                     group_stride_bytes: emu.group_stride_bytes,
                     indexed: emu.indexed,
                 }),
+                mesh_stub: false,
                 slots: 0,
                 inputs: Vec::new(),
                 rects: false,
@@ -1307,6 +1450,7 @@ impl HostPipeline {
                 root,
                 stages: bound,
                 mesh_emu: None,
+                mesh_stub: false,
                 name: format!("{shaders:?}"),
                 slots: 0,
                 inputs: Vec::new(),
@@ -1418,6 +1562,7 @@ impl HostPipeline {
                 root,
                 stages: bound,
                 mesh_emu: None,
+                mesh_stub: false,
                 name: format!("{shaders:?}"),
                 slots: 0,
                 inputs: Vec::new(),
@@ -1609,6 +1754,7 @@ impl HostPipeline {
             root,
             stages: bound,
             mesh_emu: None,
+            mesh_stub: false,
             name: format!("{shaders:?}"),
             slots: g.slots(),
             inputs: g.elements(),

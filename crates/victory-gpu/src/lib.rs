@@ -112,6 +112,10 @@ pub mod port_descriptors;
 mod port_journal;
 #[cfg(windows)]
 mod land;
+// Ordered fallbacks for emulated mesh pipelines and the probes that bisect
+// them (ported from the `cool_fox` tree; every switch off unless set).
+#[cfg(windows)]
+mod mesh_fallback;
 pub mod list;
 pub mod object;
 pub mod pipeline;
