@@ -571,6 +571,11 @@ extern "system" fn execute(this: This, count: u32, lists: *const This) {
     if lists.is_null() {
         return;
     }
+    // N4: says once, at the title's first submission, how many lists one
+    // submission carries and where that number comes from. No switch of its
+    // own, and nothing else happens here.
+    #[cfg(windows)]
+    crate::abgabelisten::startzeile();
     let _called = crate::timeline::span("the title's ExecuteCommandLists");
     crate::n16_abgabe::abgabe(count as usize);
     #[cfg(all(windows, feature = "diagnostics"))]

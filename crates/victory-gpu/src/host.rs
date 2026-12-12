@@ -8178,7 +8178,13 @@ impl Host {
         let signalled = unsafe {
             let mut from = 0;
             for to in cuts.into_iter().chain([h.lists.len()]) {
-                self.queue.ExecuteCommandLists(&h.lists[from..to]);
+                // N4/N4b: `VICTORY_LISTS_PER_SUBMISSION` schneidet die Abgabe;
+                // ohne den Schalter bleibt es bei genau einem Aufruf.
+                let teil = &h.lists[from..to];
+                for g in crate::abgabelisten::schneiden(teil.len()) {
+                    crate::abgabelisten::abgabe(g.len());
+                    self.queue.ExecuteCommandLists(&teil[g]);
+                }
                 from = to;
             }
             self.queue.Signal(&self.fence, h.fence)
@@ -8898,7 +8904,12 @@ impl Host {
             let signalled = unsafe {
                 let mut from = 0;
                 for to in cuts.into_iter().chain([lists.len()]) {
-                    self.queue.ExecuteCommandLists(&lists[from..to]);
+                    // N4/N4b: wie oben, je Gruppe eine Abgabe (`VICTORY_LISTS_PER_SUBMISSION`).
+                    let teil = &lists[from..to];
+                    for g in crate::abgabelisten::schneiden(teil.len()) {
+                        crate::abgabelisten::abgabe(g.len());
+                        self.queue.ExecuteCommandLists(&teil[g]);
+                    }
                     from = to;
                 }
                 self.queue.Signal(&self.fence, *submitted)
@@ -8963,7 +8974,11 @@ impl Host {
             let pp_ecl = crate::prep_parts::start();
             // SAFETY: closed lists; the fence and event are ours.
             unsafe {
-                self.queue.ExecuteCommandLists(group);
+                // N4/N4b: die Gruppe wird ggf. weiter geschnitten.
+                for g in crate::abgabelisten::schneiden(group.len()) {
+                    crate::abgabelisten::abgabe(g.len());
+                    self.queue.ExecuteCommandLists(&group[g]);
+                }
                 self.card_sent();
                 let waited = self
                     .queue

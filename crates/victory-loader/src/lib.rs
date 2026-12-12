@@ -26,6 +26,12 @@ pub mod callhook;
 #[cfg(windows)]
 mod console_insn;
 mod crash;
+// N4 (Laufretter): the title's own watchdog and its fatal abort, each behind
+// its own switch and off by default.
+#[cfg(windows)]
+pub mod abort_patch;
+#[cfg(windows)]
+pub mod watchdog;
 #[cfg(windows)]
 pub mod descriptor_sites;
 pub mod frame_rate;

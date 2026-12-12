@@ -19,6 +19,20 @@
 mod allocwatch;
 #[cfg(windows)]
 mod ambient;
+// N4 (Laufretter): each of these parts has its own `VICTORY_*` switch and is
+// off by default; `abgabelisten` is the only one with a call site in the
+// draw path (`host.rs`, the five `ExecuteCommandLists` places).
+mod abgabelisten;
+mod hang_watch;
+mod live;
+mod load_guard;
+mod skip_notarget;
+#[cfg(windows)]
+mod verlust;
+mod warmup;
+mod work_clamp;
+mod wucht;
+mod zaun;
 #[cfg(windows)]
 mod lightprobe;
 #[cfg(windows)]
