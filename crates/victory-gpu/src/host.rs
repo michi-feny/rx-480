@@ -14701,6 +14701,9 @@ impl Host {
         // Auftrag H: the five measurement lines, each at its own 10 s windows
         // (all of them off by default: five cached atomic loads per present).
         crate::meas::tick();
+        // V5 T1: eine Zeile `ie_merge: calls=…` je 10 s (`VICTORY_IE_COUNT=1`,
+        // Vorgabe AUS; ohne Schalter ein `OnceLock`-Blick).
+        crate::ei_merge::tick();
         self.present_planes_inner(texture, state, overlay, frame, true)
     }
 

@@ -8052,6 +8052,18 @@ impl State {
             },
             None => None,
         };
+        // T1 (`VICTORY_IE_COUNT=1`, default OFF): one indirect call, `max`
+        // records, and whether it could join the call before it into one
+        // `ExecuteIndirect` (`crate::ei_merge`). Off: one `OnceLock` load.
+        crate::ei_merge::note(
+            std::ptr::from_ref(list) as usize,
+            list.epoch(),
+            self.pipeline as usize,
+            (kind, stride, max),
+            args.buffer.as_raw() as usize,
+            arguments,
+            counter.is_some(),
+        );
         let is_emu_mesh = kind == MESH && p.mesh_emu.is_some();
         if kind == MESH && p.mesh_stub {
             // `VICTORY_MESH_FALLBACK=1`: the pipeline exists, its geometry does

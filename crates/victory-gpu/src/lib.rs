@@ -178,6 +178,8 @@ mod draww_eg;
 #[cfg(windows)]
 mod ei_max;
 #[cfg(windows)]
+mod ei_merge;
+#[cfg(windows)]
 mod wi;
 #[cfg(windows)]
 pub mod shader_cache;
