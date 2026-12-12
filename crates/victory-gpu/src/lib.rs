@@ -127,6 +127,7 @@ mod n12a_fix;
 mod picked;
 #[cfg(windows)]
 mod pool;
+mod build_budget;
 #[cfg(windows)]
 mod prep_parts;
 mod n15_pipebau;

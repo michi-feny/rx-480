@@ -138,6 +138,24 @@ impl Pending {
         &self.key
     }
 
+    /// What kind of host pipeline this is, as the build-time sonde names it
+    /// (`crate::build_budget`).
+    pub(crate) fn kind(&self) -> &'static str {
+        if self.computes() {
+            "compute"
+        } else if self.shaders.iter().any(|s| s.stage == "mesh") {
+            "mesh"
+        } else {
+            "pixel"
+        }
+    }
+
+    /// Whether a draw or dispatch is waiting for this pipeline right now
+    /// ([`WANTED`]): the build budget never holds such a build back.
+    pub(crate) fn is_wanted(&self) -> bool {
+        self.wanted.load(Ordering::Relaxed)
+    }
+
     fn make(&self) {
         // Not through `OnceLock::get_or_init`: a worker the driver's compiler
         // crashed under stays inside the call for good (see [`guard_start`]),
@@ -150,7 +168,17 @@ impl Pending {
             } else {
                 let _building = crate::timeline::span("pipeline: build a host pipeline");
                 let began = Instant::now();
+                // Whether the driver's library had this one on disk or had to
+                // compile it (the build-time sonde's `cached=`).
+                let loaded = super::library::LOADED.load(Ordering::Relaxed);
+                let compiled = super::library::MADE.load(Ordering::Relaxed);
                 let made = HostPipeline::new(&self.shaders, self.graphics.as_deref());
+                // The build-time sonde and the build budget's estimates of
+                // `crate::build_budget` (both off by default).
+                let cached = super::library::LOADED.load(Ordering::Relaxed) > loaded
+                    && super::library::MADE.load(Ordering::Relaxed) == compiled;
+                let ms = began.elapsed().as_millis() as u64;
+                crate::build_budget::note_build(&self.key, self.kind(), ms, cached);
                 super::library::note_time(&self.key, began.elapsed().as_millis() as u64);
                 // N15: Bauart und Bauzeit mitschreiben (nur mit VICTORY_PIPEBAU_MESS).
                 let n15_art = if self.computes() { 1 } else if self.shaders.iter().any(|s| s.stage == "mesh") { 2 } else { 0 };
@@ -1198,6 +1226,22 @@ impl Queue {
         Some(prev == NOT_QUEUED)
     }
 
+    /// An entry the frame's build budget did not let begin goes back to the
+    /// front of its list: the order of the queue stays as it was, and the rest
+    /// of that frame's work waits behind it (see `crate::build_budget`).
+    fn put_back(&mut self, p: &Arc<Pending>) {
+        p.queue_state.store(EARLY, Ordering::Relaxed);
+        if p.was_slow.swap(false, Ordering::Relaxed) {
+            self.slow_now = self.slow_now.saturating_sub(1);
+            self.slow.push_front(p.clone());
+        } else if p.screen && screens_first() {
+            // Every worker takes from the screen list first.
+            self.screen.push_front(p.clone());
+        } else {
+            self.early.push_front(p.clone());
+        }
+    }
+
     fn pop(&mut self, screens_only: bool, slow_limit: usize, allow_bg: bool) -> Option<Arc<Pending>> {
         // An early entry can have been promoted and claimed already.
         let unclaimed = |list: &mut VecDeque<Arc<Pending>>| {
@@ -1384,6 +1428,15 @@ fn spawn_worker(screens_only: bool) -> bool {
             let mut boosted = false;
             loop {
                 let (p, urgent) = next(screens_only);
+                // Build budget (`VICTORY_BUILD_BUDGET_MS`, off by default): a
+                // frame whose build time is spent takes nothing more from the
+                // queue until the next frame begins (see `crate::build_budget`).
+                let frame = crate::frame::current();
+                if !crate::build_budget::open(frame) {
+                    crate::build_budget::wait_for_next_frame(frame);
+                    continue;
+                }
+                let p = next(screens_only);
                 // While explicitly waiting on the boot/resume progress screen, boost
                 // non-screen workers so precompile finishes ASAP; drop back to LOWEST
                 // once gameplay is running or skipped to background.
@@ -1421,6 +1474,14 @@ fn spawn_worker(screens_only: bool) -> bool {
                 let skip_capped = super::prep::controller().dxcache_capped()
                     && p.in_prep.load(Ordering::Relaxed)
                     && !p.used.load(Ordering::Relaxed);
+                // A build nobody waits for that does not fit in this frame's
+                // budget is shifted to the next one: it stays queued (nothing
+                // is ever thrown away), and no build is ever cut in two.
+                if !skip_capped && !crate::build_budget::begin_build(&p.key, p.is_wanted()) {
+                    put_back(&p);
+                    crate::build_budget::wait_for_next_frame(frame);
+                    continue;
+                }
                 if skip_capped {
                     p.queue_state.store(NOT_QUEUED, Ordering::Relaxed);
                     finish_prep(&p);
@@ -1452,6 +1513,13 @@ fn spawn_worker(screens_only: bool) -> bool {
     } else {
         true
     }
+}
+
+/// Puts a pipeline the frame's build budget did not let begin back to the
+/// front of its list.
+fn put_back(p: &Arc<Pending>) {
+    let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+    queue.put_back(p);
 }
 
 /// The most pipelines waiting at once since the workers last ran out.
