@@ -187,6 +187,7 @@ impl<W: Work> Lane<W> {
         let number = state.next;
         state.next += 1;
         state.items.push_back(Entry { number, queue, what, mark });
+        crate::n16_abgabe::eingereiht(number);
     }
 
     /// Adds to the end of the line, and has it looked at.
@@ -424,6 +425,7 @@ impl<W: Work> Lane<W> {
             let floor = self.lock().floor(entry.queue);
             entry.what.marked(mark.max(floor));
         }
+        crate::n16_abgabe::gelandet(entry.number);
         entry.what.go(forced);
         {
             let mut state = self.lock();
@@ -644,6 +646,16 @@ impl Work for Job {
             crate::copystat::add(crate::copystat::C::Forced, 1);
             static ONCE: std::sync::Once = std::sync::Once::new();
             ONCE.call_once(|| tracing::warn!("a queue still stood at a wait at a present: it was not met"));
+            let (art, fence, wert) = match &self {
+                Job::Wait(fence, value) => ("fence", *fence as u64, *value),
+                Job::Value(_) => ("speicherwert", 0, 0),
+                Job::Run(..) => ("abgabe", 0, 0),
+                Job::Joined(..) => ("abgabe_verbunden", 0, 0),
+                Job::Signal(fence, value) => ("signal", *fence as u64, *value),
+                Job::Lists(..) => ("unuebersetzt", 0, 0),
+                Job::Present(..) => ("present", 0, 0),
+            };
+            crate::n16_abgabe::nicht_erfuellt(art, fence, wert);
         }
         match self {
             // (A folded one is unfolded, never done.)
@@ -927,6 +939,7 @@ fn jobs_of(this: This, lists: &[This], stamp: u64) -> Vec<Job> {
 /// A signal of queue `this`: behind what it has in the line; if that is
 /// nothing, behind the flights in the air, or now.
 pub(super) fn signal(this: This, fence: This, value: u64) {
+    crate::n16_abgabe::fence();
     let fence = fence as usize;
     LANE.push_behind(this as usize, false, Job::Signal(fence, value), || {
         if !crate::host::late_signal(fence, value) {
@@ -938,6 +951,7 @@ pub(super) fn signal(this: This, fence: This, value: u64) {
 /// Queue `this` waits for `fence`: nothing if it has nothing in the line and
 /// the fence is there already.
 pub(super) fn wait(this: This, fence: This, value: u64) {
+    crate::n16_abgabe::fence();
     let always = crate::fence::completed(fence) < value;
     LANE.push_behind(this as usize, always, Job::Wait(fence as usize, value), || {});
 }
@@ -947,6 +961,7 @@ pub(super) fn wait(this: This, fence: This, value: u64) {
 /// wait is met already.
 #[cfg(windows)]
 pub(super) fn value_wait(this: This, wait: crate::list::ValueWait) {
+    crate::n16_abgabe::fence();
     LANE.push_behind(this as usize, !wait.met(), Job::Value(wait), || {});
 }
 
@@ -965,6 +980,7 @@ pub(super) fn present(
     let _waiting = crate::timeline::span("a present waits for the one before it to be sent");
     LANE.wait_presents(frames_most());
     STATS[AT_PRESENT].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
+    crate::n16_abgabe::present_warte(began.elapsed());
 }
 
 /// For the frame-rate line.
