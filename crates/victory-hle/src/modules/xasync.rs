@@ -497,6 +497,9 @@ struct Call {
     identity: usize,
     done: Mutex<bool>,
     finished: Condvar,
+    /// When it began: a call still open after seconds is what a title polls
+    /// for with `XAsyncGetStatus(wait = 0)` (`VICTORY_XASYNC_WATCH`).
+    started: std::time::Instant,
 }
 
 impl Call {
@@ -595,7 +598,9 @@ pub fn XAsyncBegin(
         identity: identity as usize,
         done: Mutex::new(false),
         finished: Condvar::new(),
+        started: std::time::Instant::now(),
     });
+    watch_calls();
     lock(&CALLS).insert(block as usize, call.clone());
     // A failed begin fails the call, so the completion routine still runs.
     let hr = call.provider(OP_BEGIN, block, 0, std::ptr::null_mut());
@@ -1100,6 +1105,54 @@ static VTABLE: Methods<31> = Methods([
     m_check_thread as *const (),       // 0xe8
     missing::<30> as *const (),        // 0xf0
 ]);
+
+/// `VICTORY_XASYNC_WATCH=1`: every five seconds, what calls are still in
+/// flight and for how long (default OFF). A title that polls
+/// `XAsyncGetStatus(wait = 0)` in a sleeping loop is waiting for one of
+/// these, so a call that never ends is the stall. One line per call, once,
+/// when it is 15 s old; nothing is spent while the switch is off.
+fn watch_calls() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let asked = std::env::var("VICTORY_XASYNC_WATCH").is_ok_and(|v| {
+            matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes")
+        });
+        if !asked {
+            return;
+        }
+        std::thread::spawn(|| {
+            let mut said = std::collections::HashSet::new();
+            loop {
+                std::thread::sleep(Duration::from_secs(5));
+                let calls: Vec<(usize, usize, usize, usize, u64)> = lock(&CALLS)
+                    .iter()
+                    .map(|(block, call)| {
+                        (
+                            *block,
+                            call.provider as usize,
+                            call.identity,
+                            call.context,
+                            call.started.elapsed().as_secs(),
+                        )
+                    })
+                    .collect();
+                for (block, provider, identity, context, age) in calls {
+                    if age < 15 || !said.insert(block) {
+                        continue;
+                    }
+                    tracing::info!(
+                        block = format_args!("{block:#x}"),
+                        provider = format_args!("{provider:#x}"),
+                        identity = format_args!("{identity:#x}"),
+                        context = format_args!("{context:#x}"),
+                        age_s = age,
+                        "an async call the title may be polling for"
+                    );
+                }
+            }
+        });
+    });
+}
 
 #[cfg(test)]
 mod tests {

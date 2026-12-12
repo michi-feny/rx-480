@@ -44,6 +44,8 @@ pub mod recomp;
 pub mod resolution;
 pub mod resolve;
 #[cfg(all(windows, feature = "diagnostics"))]
+mod crash_registers;
+#[cfg(all(windows, feature = "diagnostics"))]
 mod profile;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod stacks;

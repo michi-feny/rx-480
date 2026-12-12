@@ -70,7 +70,7 @@ pub fn log_crash(text: &str) {
     append_to_log(&text);
 }
 
-fn append_to_log(text: &str) {
+pub(crate) fn append_to_log(text: &str) {
     use std::io::Write;
     let Some(file) = LOG.get() else { return };
     let now = std::time::SystemTime::now()
@@ -642,6 +642,13 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
         eprint!("{said}");
         text.push_str(&said);
         append_to_log(&text);
+        // The registers and what the stack holds, once, when asked for
+        // (`VICTORY_CRASH_REGISTERS`): the walk above stops where an image
+        // has no unwind data, the register set never does.
+        #[cfg(feature = "diagnostics")]
+        unsafe {
+            crate::crash_registers::report(info)
+        };
     }
     #[cfg(feature = "diagnostics")]
     for (address, len, file) in SAVE.get().into_iter().flatten() {

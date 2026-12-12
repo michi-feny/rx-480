@@ -124,14 +124,69 @@ extern "system" fn set_event_on_completion(this: This, value: u64, event: *mut c
         return E_NOTIMPL;
     }
     waiters.push((value, event as usize));
+    watch_wait(this, value);
     S_OK
 }
+
+/// `VICTORY_FENCE_WATCH=1`: every five seconds, which fence waits have not
+/// been reached and for how long (default OFF). A title that stops
+/// submitting and polls is usually waiting on one of these, and a wait our
+/// layer never reaches means the signal for it was lost. One line per wait,
+/// once, when it is 15 s old; nothing is written while the switch is off.
+fn fence_watch() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("VICTORY_FENCE_WATCH")
+            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
+    })
+}
+
+/// Waits asked for and not yet reached: (fence, value, asked at, said).
+static WATCHED: Mutex<Vec<(usize, u64, std::time::Instant, bool)>> = Mutex::new(Vec::new());
+
+/// Notes a wait for [`WATCHED`] and makes sure one thread reports them.
+fn watch_wait(this: This, value: u64) {
+    if !fence_watch() {
+        return;
+    }
+    {
+        let mut waits = WATCHED.lock().unwrap_or_else(|e| e.into_inner());
+        waits.push((this as usize, value, std::time::Instant::now(), false));
+    }
+    static WATCHING: std::sync::Once = std::sync::Once::new();
+    WATCHING.call_once(|| {
+        std::thread::spawn(|| {
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(5));
+                let mut waits = WATCHED.lock().unwrap_or_else(|e| e.into_inner());
+                for (fence_at, value, at, said) in waits.iter_mut() {
+                    if *said || at.elapsed().as_secs() < 15 {
+                        continue;
+                    }
+                    *said = true;
+                    tracing::info!(
+                        fence = format_args!("{fence_at:#x}"),
+                        value,
+                        age_s = at.elapsed().as_secs(),
+                        "a fence wait the title may be blocked on"
+                    );
+                }
+            }
+        });
+    });
+}
+
 /// Moves the fence to `value` and sets the events that waited for it.
 pub(crate) fn set(this: This, value: u64) {
     let fence = fence(this);
     #[cfg(all(windows, feature = "diagnostics"))]
     crate::timeline::told("a fence set", this as usize, value);
     let mut waiters = fence.waiters.lock().unwrap_or_else(|e| e.into_inner());
+    if fence_watch() {
+        let at = this as usize;
+        let mut waits = WATCHED.lock().unwrap_or_else(|e| e.into_inner());
+        waits.retain(|(fence_at, wanted, _, _)| !(*fence_at == at && *wanted <= value));
+    }
     fence.value.store(value, Ordering::Release);
     waiters.retain(|&(wanted, event)| {
         let reached = wanted <= value;
