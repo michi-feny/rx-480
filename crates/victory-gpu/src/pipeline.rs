@@ -1189,3 +1189,10 @@ mod tests {
         }
     }
 }
+
+/// N15 (nur Messung): die beiden Wartegrenzen des Baus in ms,
+/// `(non-lasting, lasting)` — ersteres `None`, wenn die Grenze aus ist.
+#[cfg(windows)]
+pub(crate) fn n15_warte_grenzen() -> (Option<u64>, u64) {
+    make::n15_warte_grenzen()
+}

@@ -152,6 +152,9 @@ impl Pending {
                 let began = Instant::now();
                 let made = HostPipeline::new(&self.shaders, self.graphics.as_deref());
                 super::library::note_time(&self.key, began.elapsed().as_millis() as u64);
+                // N15: Bauart und Bauzeit mitschreiben (nur mit VICTORY_PIPEBAU_MESS).
+                let n15_art = if self.computes() { 1 } else if self.shaders.iter().any(|s| s.stage == "mesh") { 2 } else { 0 };
+                crate::n15_pipebau::merke_bau(&self.key, n15_art, began.elapsed().as_millis() as u64);
                 made
             };
             let _ = self.made.set(made);
@@ -1611,4 +1614,11 @@ mod tests {
         // boot=0 disables live capping.
         assert_eq!(effective_wait_slot_and_budget(true, false, false, false, Some(200), 5, 0, c_boot, c_live, s_boot, s_live, r), (0, c_boot));
     }
+}
+
+// N15: die beiden Wartegrenzen des Baus zum Mitschreiben (nur lesen, aendert
+// nichts) — `(non-lasting in ms, lasting in ms)`, ersteres `None` = aus.
+pub(crate) fn n15_warte_grenzen() -> (Option<u64>, u64) {
+    let kurz = non_lasting_wait_budget().map(|d| d.as_millis() as u64);
+    (kurz, lasting_wait_budget().as_millis() as u64)
 }
