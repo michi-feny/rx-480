@@ -49,11 +49,17 @@ static LAST: Mutex<Option<String>> = Mutex::new(None);
 /// The one line, at the first host device (the same moment the fps-wave
 /// defaults are logged). One `Once` for the whole run.
 pub(crate) fn report() {
+    // Erst fragen, dann einmalig schreiben: ein `Once`, das bei ausgeschalteten
+    // Schaltern verbraucht wird, verschluckt die Zeile in einem spaeteren
+    // Aufruf (im Test: erst `report()`, dann der Schalter).
+    if PRINTED.load(Ordering::Relaxed) > 0 {
+        return;
+    }
+    let Some(line) = report_line() else {
+        return;
+    };
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
-        let Some(line) = report_line() else {
-            return;
-        };
         eprintln!("{line}");
         PRINTED.fetch_add(1, Ordering::Relaxed);
         *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(line);
