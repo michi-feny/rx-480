@@ -5428,6 +5428,7 @@ impl State {
         }
         #[cfg(feature = "diagnostics")]
         list.note_op(|| self.op_text(format!("dispatch {x}x{y}x{z}"), true));
+        self.note_last(list, "dispatch", [x, y, z]);
         #[cfg(feature = "diagnostics")]
         if crate::host::timing() {
             static LOGGED_GRID: std::sync::LazyLock<
@@ -5737,6 +5738,24 @@ impl State {
 
     /// What a draw or dispatch runs, for the device-removed report
     /// (diagnostics): the pipeline, then per stage the user data it gets
+    /// N9b: keeps this draw/dispatch in the list's `last_ops` ring (only with
+    /// `VICTORY_LAST_OPS`; the early return keeps the per-draw path
+    /// allocation-free while the switch is off).
+    fn note_last(&self, list: &HostList, kind: &'static str, numbers: [u32; 3]) {
+        if !crate::last_ops::keeping() {
+            return;
+        }
+        crate::last_ops::note(
+            std::ptr::from_ref(list) as usize,
+            crate::last_ops::Op {
+                kind,
+                program: format!("{:x}", self.pipeline),
+                numbers,
+                target: String::new(),
+            },
+        );
+    }
+
     /// (with the view at that heap index, if one is), the host addresses
     /// of its root views and the views its tables name.
     #[cfg(feature = "diagnostics")]
@@ -7346,6 +7365,7 @@ impl State {
             };
             #[cfg(feature = "diagnostics")]
             list.note_op(|| self.op_text(format!("draw {count}x{instances}"), false));
+            self.note_last(list, "draw", [count, instances, from]);
             let q = crate::draw_map::query_begin(&list.list);
             // SAFETY: an open list with everything set.
             unsafe {
@@ -7474,6 +7494,7 @@ impl State {
         if ran {
             #[cfg(feature = "diagnostics")]
             list.note_op(|| self.op_text(format!("indexed {indices}x{instances}"), false));
+            self.note_last(list, "indexed", [indices, instances, first]);
             let q = crate::draw_map::query_begin(&list.list);
             // SAFETY: an open list with everything set.
             unsafe {

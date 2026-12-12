@@ -766,6 +766,8 @@ extern "system" fn close(this: This) -> HRESULT {
     });
     #[cfg(windows)]
     crate::prep_parts::flush_local();
+    // N9b: one list submission, a few per frame at most.
+    victory_core::nullwatch::record("list.close", [this as u64, 0, 0, 0]);
     S_OK
 }
 extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT {
@@ -1946,6 +1948,8 @@ extern "system" fn allocate_upload(this: This, size: u64, alignment: u64) -> *mu
     // SAFETY: the title passes one of our lists.
     let uploads = unsafe { &(*this.cast::<List>()).uploads };
     uploads.lock().unwrap_or_else(|e| e.into_inner()).push(block);
+    // N9b: buffer creation, a few per frame at most.
+    victory_core::nullwatch::record("list.allocate_upload.return", [this as u64, size, alignment, at as u64]);
     at
 }
 

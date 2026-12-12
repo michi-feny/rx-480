@@ -1201,6 +1201,8 @@ pub(crate) fn log_removal_context() {
         return;
     }
     tracing::error!("when the host device went: {}", removal_context());
+    // N9b: the last closed lists and the removed list's last operations.
+    crate::removal_speak::dump();
     if dred_any() {
         let data = host().map(|h| h.removal_data(&[])).unwrap_or_default();
         tracing::error!("device-removed data{}", if data.is_empty() { "; none" } else { &data });
@@ -10054,6 +10056,12 @@ impl HostList {
         // The next list may record into its allocator ([`take_allocator`]).
         if let Some(slot) = self.allocator.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             slot.closed();
+        // N9b: keep this closed list for the removal report (only with the
+        // operation ring on `VICTORY_LAST_OPS`; otherwise nothing to group).
+        if crate::last_ops::keeping() {
+            let id = std::ptr::from_ref(self) as usize;
+            crate::removal_speak::closed(id, &crate::last_ops::ring_of(id, crate::last_ops::PER_LIST));
+        }
         }
     }
 
@@ -14567,6 +14575,12 @@ impl Host {
         overlay: Option<(&ID3D12Resource, u32)>,
         frame: u64,
     ) -> Option<bool> {
+        // N9b: guard the present/plane recursion. `present_planes` re-enters
+        // itself at the fallbacks below; one level per present, so this only
+        // trips on a genuine loop (the stack-overflow bug of `depth.rs`).
+        let Some(_depth) = crate::depth::enter("present_planes") else {
+            return None;
+        };
         // N19: die BARY-Zeile des abgelaufenen Frames (Vorgabe AUS).
         crate::n19_bary::tick();
         self.present_planes_inner(texture, state, overlay, frame, true)
