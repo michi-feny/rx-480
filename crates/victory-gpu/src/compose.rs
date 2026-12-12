@@ -593,6 +593,10 @@ impl Composer {
             }]);
             list.DrawInstanced(3, 1, 0, 0);
         }
+        // Die Sonden `composespur` und `compgate` (`ebenen.rs`): der Composer
+        // hat gezeichnet. Ohne Schalter ein Blick, sonst nichts.
+        crate::ebenen::composed();
+        crate::ebenen::was_composed();
         Ok(())
     }
 }

@@ -1589,6 +1589,8 @@ extern "system" fn resolve(
         ensure_state(list, dst, RESOLVE_DEST);
         ensure_state(list, src, RESOLVE_SOURCE);
         crate::texture::host_written(dst);
+        // Die Ebenen-Sonde `resolvespur` (`ebenen.rs`): Aufloesungen je Frame.
+        crate::ebenen::resolved(format);
         #[cfg(feature = "diagnostics")]
         list.note_op(|| format!("resolve {src:?} to {dst:?} format {format}"));
         // SAFETY: an open list and live textures; the region is inside both.
@@ -1677,6 +1679,11 @@ extern "system" fn clear_rtv(
             }
             list.list.ClearRenderTargetView(rtv, color, rects);
             list.mark_gpu_work();
+        }
+        // Die Ebenen-Sonde `image_targets` (`ebenen.rs`): Leerungen je Frame.
+        {
+            use windows::core::Interface as _;
+            crate::ebenen::cleared(texture.as_raw() as usize);
         }
         // A clear writes the target too: the phone camera's photo may only be
         // cleared before a copy or a draw, and its pixels must reach title

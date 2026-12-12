@@ -1134,6 +1134,10 @@ fn show_planes(
     let Some(host) = crate::host::host() else {
         return;
     };
+    // Die Ebenen-Sonden (`ebenen.rs`): hier liegen der Zeiger des Titels und
+    // unsere Host-Kopie nebeneinander, also das Paar, das die Frage "zeigt der
+    // Bildschirm die Szene" beantwortet. Ohne Schalter kostet es einen Blick.
+    crate::ebenen::shown(what.frame, what.resource, texture, overlay.map(|(over, _)| over));
     let shown = host.present_planes(texture, state, overlay, what.frame);
     crate::draw_map::on_present(what.frame);
     #[cfg(feature = "diagnostics")]

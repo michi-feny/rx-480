@@ -2766,7 +2766,26 @@ impl State {
         };
         // N22 (`VICTORY_N22_BOUND=1`, Vorgabe AUS): was unser eigener Bindepfad
         // hier setzt (Sonde aus `bound.rs`; hoechstens 40 Zeilen, sonst nichts).
-        crate::n22_grenzen::om_set(rtvs.len() as u32, dsv.is_some(), "host");
+        crate::n22_grenzen::om_set(rtvs.len() as u32, dsv.is_some(), "host");        // Die Ebenen-Sonden (`ebenen.rs`) sehen, was hier gebunden wurde:
+        // Host-Kopien und Formate, damit ihre Zeilen vergleichbar sind.
+        if crate::ebenen::targets_wanted() {
+            use windows::core::Interface as _;
+            let hosts: Vec<usize> = views
+                .iter()
+                .map(|(texture, _)| texture.map_or(0, |t| t.as_raw() as usize))
+                .collect();
+            let fmts: Vec<u32> = views
+                .iter()
+                .map(|(_, desc)| desc.as_ref().map_or(0, |d| d.Format.0 as u32))
+                .collect();
+            crate::ebenen::targets(
+                &hosts,
+                &fmts,
+                self.depth,
+                self.depth_state,
+            );
+        }
+
     }
 
     /// Viewports, scissors, the blend factor and the stencil reference: set

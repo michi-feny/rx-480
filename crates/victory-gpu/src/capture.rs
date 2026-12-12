@@ -830,6 +830,33 @@ pub(crate) fn probe(
     }
 }
 
+/// Mittel und Hoechstwert der Pixel, die [`probe`] gelesen hat (je
+/// Probe-Pixel die drei Farbbytes). `None`, wenn die Ruecklesung nicht
+/// abgebildet werden kann.
+pub(crate) fn sample(buffer: &ID3D12Resource) -> Option<(u8, u8)> {
+    let mut data = std::ptr::null_mut();
+    // SAFETY: the copies finished (every submission is waited for).
+    unsafe {
+        if buffer.Map(0, None, Some(&mut data)).is_err() {
+            return None;
+        }
+        let bytes = std::slice::from_raw_parts(
+            data.cast::<u8>(),
+            (SLOT * u64::from(GRID * GRID)) as usize,
+        );
+        let (mut sum, mut max) = (0u64, 0u8);
+        for pixel in bytes.chunks(SLOT as usize) {
+            for &c in &pixel[..3] {
+                sum += u64::from(c);
+                max = max.max(c);
+            }
+        }
+        buffer.Unmap(0, None);
+        let n = u64::from(GRID * GRID) * 3;
+        Some(((sum / n) as u8, max))
+    }
+}
+
 /// Whether every pixel [`probe`] read is (near) black.
 pub(crate) fn black(buffer: &ID3D12Resource) -> bool {
     let mut data = std::ptr::null_mut();

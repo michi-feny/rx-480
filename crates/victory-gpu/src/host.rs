@@ -14606,10 +14606,12 @@ impl Host {
         } else {
             let Some(format) = swap_format(desc.Format) else {
                 tracing::warn!(format = desc.Format.0, "cannot present this format");
+                crate::ebenen::refused(crate::ebenen::Warum::Format);
                 return None;
             };
             format
         };
+        crate::ebenen::swap_format(format.0 as u32);
         let (width, height) = (desc.Width as u32, desc.Height);
         let mut presenter = self.presenter.lock().unwrap_or_else(|e| e.into_inner());
         if presenter.is_none() {
@@ -14617,6 +14619,7 @@ impl Host {
                 Ok(p) => Some(p),
                 Err(e) => {
                     tracing::warn!(error = %e, "no swap chain");
+                    crate::ebenen::refused(crate::ebenen::Warum::SwapChain);
                     return None;
                 }
             };
@@ -14679,6 +14682,7 @@ impl Host {
             }
         }
         if matches!(p.output, PresentOutput::Detached) {
+            crate::ebenen::refused(crate::ebenen::Warum::Detached);
             return None;
         }
         if planes.is_some() && p.composer.is_none() {
@@ -14691,6 +14695,7 @@ impl Host {
                         return self.present_planes_inner(texture, state_u32, overlay, frame, false);
                     }
                     tracing::warn!(error = %e, "two-plane composer not made; showing base plane only");
+                    crate::ebenen::refused(crate::ebenen::Warum::Composer);
                     drop(presenter);
                     return self.present_planes_inner(texture, state_u32, None, frame, false);
                 }
@@ -14726,6 +14731,7 @@ impl Host {
                 }
                 Err(e) => {
                     tracing::warn!(error = %e, width, height, "swap chain not resized");
+                    crate::ebenen::refused(crate::ebenen::Warum::Resize);
                     return None;
                 }
             }
@@ -14740,6 +14746,7 @@ impl Host {
                         return self.present_planes_inner(texture, state_u32, overlay, frame, false);
                     }
                     tracing::warn!(error = %e, "two-plane composer not made after resize; showing base plane only");
+                    crate::ebenen::refused(crate::ebenen::Warum::Composer);
                     drop(presenter);
                     return self.present_planes_inner(texture, state_u32, None, frame, false);
                 }
@@ -15102,10 +15109,39 @@ impl Host {
                 p.panel.frame(p.meter.line_due());
             }
             let presented = p.meter.record_present(p.hwnd, status);
+            // Die Sonden `flipwhy` und `present_drop` (`ebenen.rs`): was unser
+            // eigenes Present getan hat.
+            crate::ebenen::our_present(
+                frame,
+                status.0,
+                handed,
+                matches!(&p.output, PresentOutput::IgpuFg(_)),
+                presented,
+            );
             showing.end();
             if !presented { return None; }
             #[cfg(feature = "diagnostics")]
-            return Some(probe.is_some_and(|b| crate::capture::black(&b)));
+            {
+                if let Some(buffer) = probe.as_ref() {
+                    // Die Sonden `present_probe`/`ebenenwahr` (`ebenen.rs`)
+                    // lesen die Probe-Pixel, wenn ihr Schalter an ist.
+                    if crate::ebenen::probe_wanted()
+                        && let Some((mean, max)) = crate::capture::sample(buffer)
+                    {
+                        crate::ebenen::probe_pixels(mean, max);
+                        crate::ebenen::present_probe(
+                            frame,
+                            format.0 as u32,
+                            width,
+                            height,
+                            mean,
+                            max,
+                        );
+                    }
+                    return Some(crate::capture::black(buffer));
+                }
+                return Some(false);
+            }
             #[cfg(not(feature = "diagnostics"))]
             Some(false)
         }
