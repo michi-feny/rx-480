@@ -345,6 +345,327 @@ pub(crate) fn card_room_kept() -> u64 {
     card_limits().1.min(SEEN).saturating_sub(CARD_BYTES[0].load(Ordering::Relaxed) + CARD_REFUSED[1].load(Ordering::Relaxed))
 }
 
+// N10: the line a card copy is made up to, said, set, and asked again.
+
+/// Whether the line a card copy is made up to is said every 10 s, as a
+/// counter line (`VICTORY_CARD_LINE_LOG=1`; off by default):
+///
+/// `kartenlinie: budget=<MB> belegt=<MB> linie=<MB> prozent=<80|97|Wert>
+/// abgelehnt=<n> abgelehnt_mb=<n> kopien=<MB>/<max MB>`
+///
+/// The numbers [`card_room_for`] decides by, for the runs where title
+/// buffers are read as zeros because their card copy was turned down.
+fn card_line_log_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_CARD_LINE_LOG").is_some_and(|v| v == "1"))
+}
+
+/// Whether a title buffer whose card copy was turned down is asked for
+/// again once the textures have given room back (`VICTORY_CARD_RETRY=1`;
+/// off by default, [`card_retry_tick`]).
+fn card_retry_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_CARD_RETRY").is_some_and(|v| v == "1"))
+}
+
+/// The hundredths of the card's budget a copy is made up to
+/// (`VICTORY_CARD_LINE_PCT=50..=99` says the line outright; 0, the default,
+/// leaves it as it is: 97 with [`card_room_kept_on`], else 80).
+///
+/// The launcher sets `VICTORY_CARD_ROOM_FOR_BUFFERS=0`, which puts the line
+/// at 80 % of the budget whatever else is held. Run 131621: the card had
+/// 6,224 MB of a budget of 7,103 MB in use, the line lay at 5,682 MB, and
+/// every copy was turned down (50 of them, 153 MB, read as zeros). This
+/// switch says the line without the launcher, so that it can be tried — the
+/// 80/97 rule itself is untouched.
+fn card_line_hundredths() -> u64 {
+    static HUNDREDTHS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *HUNDREDTHS.get_or_init(|| {
+        let standing = if card_room_kept_on() { 97 } else { 80 };
+        match std::env::var("VICTORY_CARD_LINE_PCT").ok().and_then(|v| v.trim().parse::<u64>().ok()) {
+            Some(pct) if (50..=99).contains(&pct) => {
+                tracing::info!(card_line_pct = pct, "the line a card copy is made up to (VICTORY_CARD_LINE_PCT)");
+                pct
+            }
+            Some(0) | None => standing,
+            Some(other) => {
+                tracing::info!(
+                    card_line_pct = other,
+                    card_line_standing = standing,
+                    "VICTORY_CARD_LINE_PCT is outside 50..=99: the line stays as it is"
+                );
+                standing
+            }
+        }
+    })
+}
+
+/// The bytes of the card's budget a copy is made up to on a card with
+/// `budget` bytes: `VICTORY_VRAM_MARGIN_MB` under the budget
+/// (`crate::resource::vram_margin_bytes`), and never more than
+/// [`card_line_hundredths`] hundredths of it. The same line
+/// [`card_room_for`] turns copies down at.
+fn card_line(budget: u64) -> u64 {
+    card_line_at(budget, card_line_hundredths(), crate::resource::vram_margin_bytes())
+}
+
+/// [`card_line`] for a given percentage of the budget and margin: the
+/// arithmetic itself, without the switches' once-read values.
+fn card_line_at(budget: u64, hundredths: u64, margin: u64) -> u64 {
+    if margin > 0 {
+        crate::resource::vram_line_bytes(budget, margin).min(budget / 100 * hundredths)
+    } else {
+        budget / 100 * hundredths
+    }
+}
+
+#[cfg(test)]
+mod card_line_tests {
+    use super::card_line_at;
+
+    const MIB: u64 = 1 << 20;
+
+    /// The line of run 131621's card: 80 hundredths of a budget of 7,103 MB
+    /// is 5,682 MB, the number its log names ("a copy is made up to 5682
+    /// MB"), and the card held 6,224 MB in use then — 542 MB over it, so
+    /// every copy was turned down.
+    #[test]
+    fn eighty_hundredths_is_the_line_the_run_named() {
+        let budget = 7103 * MIB;
+        assert_eq!(card_line_at(budget, 80, 0) >> 20, 5682);
+        assert!(6224 * MIB + 5 * MIB > card_line_at(budget, 80, 0), "a 5 MiB copy was turned down, as in the run");
+    }
+
+    /// At 97 hundredths the same card may go to 6,889 MB: 6,224 MB in use
+    /// leaves 665 MB for a copy of 5,120 KiB, which is what
+    /// `VICTORY_CARD_LINE_PCT=97` is for.
+    #[test]
+    fn ninety_seven_hundredths_leaves_room_for_the_refused_copy() {
+        let budget = 7103 * MIB;
+        let line = card_line_at(budget, 97, 0);
+        assert_eq!(line >> 20, 6889);
+        assert_eq!((line - 6224 * MIB) >> 20, 665);
+        assert!(6224 * MIB + 5 * MIB <= line, "the copy the run turned down fits");
+    }
+
+    /// With `VICTORY_VRAM_MARGIN_MB` the line is the lower of the margin's
+    /// and the percentage's, as [`super::card_room_for`] always had it.
+    #[test]
+    fn the_margin_still_caps_the_line() {
+        // The margin is the lower of the two: 3,400 - 300 MB, not 97 %.
+        assert_eq!(card_line_at(3400 * MIB, 97, 300 * MIB), 3100 * MIB);
+        // A wide margin caps it too, whatever the percentage.
+        assert_eq!(card_line_at(7103 * MIB, 97, 3000 * MIB) >> 20, 4103);
+        // Without a margin the percentage alone says it.
+        assert_eq!(card_line_at(7103 * MIB, 90, 0), 7103 * MIB / 100 * 90);
+    }
+}
+
+/// Why a title buffer's copy is not in the card's own memory ([`card_for`]).
+enum NoCard {
+    /// Not asked for at all: [`cards`] off, the size outside [`card_limits`],
+    /// or the card not ready.
+    NotAsked,
+    /// The card was over the line a copy is made up to ([`card_line`]). With
+    /// `VICTORY_CARD_RETRY=1` such a buffer is asked for again once the
+    /// textures have given room back ([`card_retry_tick`]).
+    OverLine {
+        /// The copy's bytes, and the card's ([`card_bytes`]), as the line
+        /// was asked by them.
+        size: u64,
+        bytes: u64,
+    },
+    /// Within the line, but the copies made would go past their own limit
+    /// ([`card_limits`]), or the buffer could not be made.
+    NoRoom,
+}
+
+/// A title buffer whose card copy the line turned down, to be asked for
+/// again once the textures have given room back (`VICTORY_CARD_RETRY=1`).
+struct CardRetry {
+    /// Where the title buffer lies (its copy's start and length in title
+    /// memory: the copy lives under a key of [`BUFFERS`] with these).
+    start: u64,
+    len: u64,
+    /// The copy's bytes, as [`card_room_for`] decides by them.
+    size: u64,
+    /// The card's bytes for it ([`card_bytes`]).
+    bytes: u64,
+    /// How often the copy was let go so that the next look makes it again.
+    let_go: u8,
+    /// How many ticks of [`card_retry_tick`] it was waited for.
+    age: u16,
+}
+
+/// The copies turned down that are to be asked for again, oldest first.
+static CARD_RETRY: Mutex<Vec<CardRetry>> = Mutex::new(Vec::new());
+
+/// How often one copy may be let go for a new look (a race with a texture
+/// taking the room again must not cost the copy its data twice over).
+const CARD_RETRY_LET_GO: u8 = 3;
+/// How many ticks (of about a second) a turned-down copy is waited for:
+/// five minutes, the time the world's first frames take to settle and the
+/// textures to give room back.
+const CARD_RETRY_AGE: u16 = 300;
+/// The most copies waited for at once: the run that showed the line (131621)
+/// turned 50 down, 153 MB, and this leaves room for ten times that.
+const CARD_RETRY_MOST: usize = 512;
+
+/// Copies asked for again, and those that came to be in the card's memory
+/// after all (`kartenlinie: neuversuche=.. erfolgreich=..`).
+static CARD_RETRY_STATS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// Notes that the card copy of the title buffer `[start, start + len)` was
+/// turned down by the line (`VICTORY_CARD_RETRY=1`): [`card_retry_tick`]
+/// asks for it again, once the textures have given room back.
+fn note_card_refused(start: u64, len: u64, size: u64, bytes: u64) {
+    if !card_retry_on() {
+        return;
+    }
+    let mut waiting = CARD_RETRY.lock().unwrap_or_else(|e| e.into_inner());
+    if waiting.len() >= CARD_RETRY_MOST || waiting.iter().any(|r| r.start == start && r.len == len) {
+        return;
+    }
+    waiting.push(CardRetry { start, len, size, bytes, let_go: 0, age: 0 });
+}
+
+/// Every 10 s: the line's numbers (`VICTORY_CARD_LINE_LOG=1`) and how the
+/// asking again stands (`VICTORY_CARD_RETRY=1`). Called by the sweep, once a
+/// second, before a submission starts — never while a list is recorded.
+pub(crate) fn card_line_tick() {
+    let log = card_line_log_on();
+    let retry = card_retry_on();
+    if !log && !retry {
+        return;
+    }
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = crate::host::now_ms();
+    let last = LAST.load(Ordering::Relaxed);
+    if now < last + 10_000 {
+        return;
+    }
+    if LAST.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+        return;
+    }
+    if log {
+        let hundredths = card_line_hundredths();
+        let memory = host().and_then(|h| h.video_memory());
+        let (budget, used, line) = match memory {
+            Some([budget, used, ..]) => (budget >> 20, used >> 20, card_line(budget) >> 20),
+            None => (0, 0, 0),
+        };
+        let refused = CARD_REFUSED[0].load(Ordering::Relaxed);
+        let refused_mb = CARD_REFUSED[1].load(Ordering::Relaxed) >> 20;
+        let copies = CARD_BYTES[0].load(Ordering::Relaxed) >> 20;
+        let most = card_limits().1 >> 20;
+        eprintln!(
+            "kartenlinie: budget={budget} belegt={used} linie={line} prozent={hundredths} abgelehnt={refused} \
+             abgelehnt_mb={refused_mb} kopien={copies}/{most}"
+        );
+    }
+    if retry {
+        let asked = CARD_RETRY_STATS[0].load(Ordering::Relaxed);
+        let made = CARD_RETRY_STATS[1].load(Ordering::Relaxed);
+        if asked > 0 {
+            eprintln!("kartenlinie: neuversuche={asked} erfolgreich={made}");
+        }
+    }
+}
+
+/// Asks again for the title buffers whose card copy the line turned down
+/// (`VICTORY_CARD_RETRY=1`), once the textures have given room back.
+///
+/// Nothing asks for such a copy a second time: [`lookup`] looks a buffer up
+/// once and its copy, without a card side, stays as it is for as long as the
+/// title keeps the buffer (run 193: 31 copies of 95 turned down and never
+/// made, run 131621: 50 of them, 153 MB, read as zeros). So when the line has
+/// room for one of them again, its copy is let go and the next look makes it
+/// anew — with a card side this time. A copy is let go only when nothing but
+/// [`BUFFERS`] holds it, and at most [`CARD_RETRY_LET_GO`] times, so that no
+/// work in the air loses the copy it reads.
+///
+/// Called by the sweep, once a second, before a submission starts: no list
+/// is recorded, nothing waits, and each copy is asked for at most once a
+/// call.
+pub(crate) fn card_retry_tick() {
+    if !card_retry_on() {
+        return;
+    }
+    // The list out of the lock before [`BUFFERS`] is taken: the other way round
+    // (`make_buffer_shadow` holds `BUFFERS` and notes a refusal
+    // ([`note_card_refused`])) would be a deadlock.
+    let waiting: Vec<CardRetry> = {
+        let mut waiting = CARD_RETRY.lock().unwrap_or_else(|e| e.into_inner());
+        if waiting.is_empty() {
+            return;
+        }
+        std::mem::take(&mut *waiting)
+    };
+    let Some([budget, used, ..]) = host().and_then(|h| h.video_memory()) else {
+        // Nothing known: keep what waits for the next tick.
+        CARD_RETRY.lock().unwrap_or_else(|e| e.into_inner()).extend(waiting);
+        return;
+    };
+    let line = card_line(budget);
+    let mut kept: Vec<CardRetry> = Vec::with_capacity(waiting.len());
+    let mut gone: Vec<Arc<Shadow>> = Vec::new();
+    for mut retry in waiting {
+        retry.age = retry.age.saturating_add(1);
+        let mut carded = false;
+        let mut look_alike: Option<(u64, usize)> = None;
+        {
+            let mut map = buffers();
+            for (key, entry) in map.range(..=(retry.start, usize::MAX)).rev().take(64) {
+                if key.0 != retry.start || entry.end != retry.start + retry.len {
+                    continue;
+                }
+                match entry.shadow.as_ref() {
+                    Some(shadow) if shadow.card.is_some() => carded = true,
+                    Some(_) => look_alike = Some(*key),
+                    None => {}
+                }
+            }
+            if carded {
+                if retry.let_go > 0 {
+                    CARD_RETRY_STATS[1].fetch_add(1, Ordering::Relaxed);
+                }
+            } else if let Some(key) = look_alike
+                && retry.let_go < CARD_RETRY_LET_GO
+                && used.saturating_add(retry.size) <= line
+                && CARD_BYTES[0].load(Ordering::Relaxed).saturating_add(retry.bytes) <= card_limits().1
+                && let Some(entry) = map.get_mut(&key)
+                && entry.shadow.as_ref().is_some_and(|shadow| Arc::strong_count(shadow) == 1)
+            {
+                // Room there now: the copy goes, and the next look makes it
+                // with a card side. (Nothing else holds it, so no list in the
+                // air reads it.)
+                if let Some(copy) = entry.shadow.take() {
+                    gone.push(copy);
+                }
+                retry.let_go += 1;
+                CARD_RETRY_STATS[0].fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        // Asked for, or waited for: kept while there is time and looks left.
+        // (A copy made again reads as carded on the next tick, or is not made
+        // again at all and the line is asked a further time.)
+        if !carded && retry.age < CARD_RETRY_AGE {
+            kept.push(retry);
+        }
+    }
+    // Back under the lock, after the map's: what came in meanwhile stays.
+    {
+        let mut waiting = CARD_RETRY.lock().unwrap_or_else(|e| e.into_inner());
+        for retry in kept {
+            if !waiting.iter().any(|w| w.start == retry.start && w.len == retry.len) {
+                waiting.push(retry);
+            }
+        }
+    }
+    // Let go outside the map and the list: their drop looks at both.
+    drop(gone);
+}
+
 /// The copies in the card's memory, each with the title memory it copies
 /// (from, to).
 static CARDED: Mutex<Vec<(usize, usize, std::sync::Weak<Shadow>)>> = Mutex::new(Vec::new());
@@ -431,19 +752,29 @@ fn card_bytes(len: u64, rounded: u64) -> u64 {
 /// buffer's copy of `size` bytes, if the copy is to be there: [`cards`] is on,
 /// the size is within [`card_limits`] and below 1 GiB (the compare counts in
 /// 32 bits), and the host has what it takes (`Host::card_ready`).
-fn card_for(size: u64, bytes: u64) -> Option<ID3D12Resource> {
-    let there = card_room_for(size, bytes);
-    if there.is_some() || !card_all() || size >= 1 << 30 {
-        return there;
+///
+/// `Err` says why not ([`NoCard`]): a copy the line turned down is asked for
+/// again later (`VICTORY_CARD_RETRY=1`, [`note_card_refused`]).
+fn card_for(size: u64, bytes: u64) -> Result<ID3D12Resource, NoCard> {
+    let why = match card_room_for(size, bytes) {
+        Ok(there) => return Ok(there),
+        Err(why) => why,
+    };
+    if !card_all() || size >= 1 << 30 {
+        return Err(why);
     }
     // Two sides all the same, the card's in the PC's memory.
-    let host = host()?;
+    let Some(host) = host() else {
+        return Err(NoCard::NotAsked);
+    };
     if !cards() || !host.card_ready() {
-        return None;
+        return Err(NoCard::NotAsked);
     }
-    let (buffer, _) = host.shared_buffer(bytes)?;
+    let Some((buffer, _)) = host.shared_buffer(bytes) else {
+        return Err(NoCard::NoRoom);
+    };
     CARD_BYTES[0].fetch_add(bytes, Ordering::Relaxed);
-    Some(buffer)
+    Ok(buffer)
 }
 
 /// Whether every title buffer's copy has two sides, however small
@@ -493,17 +824,19 @@ pub(crate) fn card_over_line_bytes() -> u64 {
 }
 
 /// [`card_for`] in the card's own memory.
-fn card_room_for(size: u64, bytes: u64) -> Option<ID3D12Resource> {
+fn card_room_for(size: u64, bytes: u64) -> Result<ID3D12Resource, NoCard> {
     if !cards() {
-        return None;
+        return Err(NoCard::NotAsked);
     }
     let (least, most) = card_limits();
     if size < least || size >= 1 << 30 {
-        return None;
+        return Err(NoCard::NotAsked);
     }
-    let host = host()?;
+    let Some(host) = host() else {
+        return Err(NoCard::NotAsked);
+    };
     if !host.card_ready() {
-        return None;
+        return Err(NoCard::NotAsked);
     }
     // Only while the card has room: with this copy on it, a fifth of the
     // budget the system gives us must still be free. Copies are made when
@@ -512,25 +845,18 @@ fn card_room_for(size: u64, bytes: u64) -> Option<ID3D12Resource> {
     // them, so the card's use stays where it was and the textures' share
     // shrinks by the copies' bytes, at most `card_limits`' second number.
     // (With `card_room_kept_on` the texture queue kept this copy's room
-    // free, and the copy may go up to the queue's own line.)
-    let hundredths = if card_room_kept_on() { 97 } else { 80 };
-    let margin = crate::resource::vram_margin_bytes();
+    // free, and the copy may go up to the queue's own line. The line is
+    // [`card_line`]'s: 80 or 97 hundredths of the budget, or whatever
+    // `VICTORY_CARD_LINE_PCT` says.)
     if let Some([budget, used, ..]) = host.video_memory()
-        && {
-            let limit = if margin > 0 {
-                crate::resource::vram_line_bytes(budget, margin).min(budget / 100 * hundredths)
-            } else {
-                budget / 100 * hundredths
-            };
-            used + size > limit
-        }
+        && used + size > card_line(budget)
         && !card_whatever_the_use(size, most)
     {
         // Said, with the numbers it was decided by: run 193 made 31 copies
         // of 95 and no line named the others. The first 64, then every
         // 32nd.
         let n = CARD_REFUSED[0].fetch_add(1, Ordering::Relaxed) + 1;
-        let bytes = CARD_REFUSED[1].fetch_add(size, Ordering::Relaxed) + size;
+        let refused = CARD_REFUSED[1].fetch_add(size, Ordering::Relaxed) + size;
         if n <= 64 || n.is_multiple_of(32) {
             tracing::info!(
                 "no card copy for a title buffer of {} KiB: the card has {} MB in use of a budget of {} MB and a copy is made up to \
@@ -538,25 +864,30 @@ fn card_room_for(size: u64, bytes: u64) -> Option<ID3D12Resource> {
                 size >> 10,
                 used >> 20,
                 budget >> 20,
-                (budget / 100 * hundredths) >> 20,
+                card_line(budget) >> 20,
                 CARD_BYTES[0].load(Ordering::Relaxed) >> 20,
                 most >> 20,
                 n,
-                bytes >> 20,
+                refused >> 20,
                 crate::frame::current()
             );
         }
-        return None;
+        // Asked for again once the textures have given room back
+        // (`VICTORY_CARD_RETRY=1`): nothing else asks a second time.
+        // (`bytes` is the card's buffer for this copy, not the sum above.)
+        return Err(NoCard::OverLine { size, bytes });
     }
     if CARD_BYTES[0].fetch_add(bytes, Ordering::Relaxed) + bytes > most {
         CARD_BYTES[0].fetch_sub(bytes, Ordering::Relaxed);
-        return None;
+        return Err(NoCard::NoRoom);
     }
-    let buffer = host.uav_buffer(bytes);
-    if buffer.is_none() {
-        CARD_BYTES[0].fetch_sub(bytes, Ordering::Relaxed);
+    match host.uav_buffer(bytes) {
+        Some(buffer) => Ok(buffer),
+        None => {
+            CARD_BYTES[0].fetch_sub(bytes, Ordering::Relaxed);
+            Err(NoCard::NoRoom)
+        }
     }
-    buffer
 }
 
 /// The most bytes of windows outside buffers whose copies go to the card's
@@ -7195,7 +7526,7 @@ fn make_buffer_shadow(start: u64, len: u64) -> Option<Arc<Shadow>> {
     // memory, and the one just made is the CPU's side.
     let card_size = card_bytes(len, size);
     let (buffer, card) = match card_for(size, card_size) {
-        Some(on_card) => {
+        Ok(on_card) => {
             crate::host::name(&on_card, || format!("title buffer {start:#x}+{len:#x} on the card"));
             tracing::info!(
                 start = format_args!("{start:#x}"),
@@ -7214,7 +7545,14 @@ fn make_buffer_shadow(start: u64, len: u64) -> Option<Arc<Shadow>> {
             };
             (on_card, Some(card))
         }
-        None => (buffer, None),
+        Err(why) => {
+            // The line turned this copy down: asked for again once the
+            // textures have given room back (`VICTORY_CARD_RETRY=1`).
+            if let NoCard::OverLine { size, bytes } = why {
+                note_card_refused(start, len, size, bytes);
+            }
+            (buffer, None)
+        }
     };
     // SAFETY: a live buffer.
     let gpu = unsafe { buffer.GetGPUVirtualAddress() };

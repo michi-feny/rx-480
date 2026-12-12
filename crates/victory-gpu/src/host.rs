@@ -716,6 +716,13 @@ pub(crate) fn keep_freed() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_KEEP_FREED").is_none_or(|v| v != "0"))
 }
 
+/// N10: die Kartenlinie (10-s-Takt) und der Nachfrage-Takt fuer abgelehnte
+/// Kartenkopien, aufgerufen wo Texturspeicher zurueckgegeben wird.
+pub(crate) fn card_ticks() {
+    crate::shadow::card_line_tick();
+    crate::shadow::card_retry_tick();
+}
+
 /// Effective idle timeout (in milliseconds) for system-RAM caches (staging
 /// buffers, loose shadows, and the mapped pipeline library), scaled down
 /// when free physical RAM is low. Never returns less than 2,000 ms.

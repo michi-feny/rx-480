@@ -1007,6 +1007,7 @@ pub(crate) fn reclaim_fail_stats() -> [u64; 2] {
 
 /// Makes `texture` give `piece` back when the last reference to it goes.
 fn give_back_with(texture: &ID3D12Resource, piece: Piece) {
+    crate::host::card_ticks(); // N10
     const KEY: GUID = GUID::from_u128(0x6f0e2f0c_5a59_4b1e_9a3f_7f4d2c9be713);
     let raw = texture.as_raw() as usize;
     let made = Box::into_raw(Box::new(Reclaim {

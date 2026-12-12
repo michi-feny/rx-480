@@ -205,19 +205,18 @@ pub(crate) enum LiveFlag {
     // work that may read them is done, as a null of the slot's own kind
     // (`VICTORY_DEFERRED_NULLS`, default OFF).
     DeferredNulls = 81,
-}
-
-#[cfg(windows)]
-const LIVE_COUNT: usize = 82;
     // N25: an unordered view of a texture the title placed, which the host does
     // not mirror, gets a copy of its own and what is written through it is
     // copied back into the host copy the shader views read
     // (`VICTORY_NULL_COPY`, default OFF, `crates/victory-gpu/src/n25_null.rs`).
-    NullCopy = 79,
+    NullCopy = 82,
+    // N18: den Ersatzpuffer vor seiner Wiederverwendung leeren (Vorgabe AUS,
+    // `VICTORY_MESH_CLEAR`, `crate::n18_meshclear`).
+    MeshClear = 83,
 }
 
 #[cfg(windows)]
-const LIVE_COUNT: usize = 80;
+const LIVE_COUNT: usize = 84;
 
 #[cfg(windows)]
 const LIVE_KEYS: [(&str, LiveFlag); LIVE_COUNT] = [
@@ -305,6 +304,7 @@ const LIVE_KEYS: [(&str, LiveFlag); LIVE_COUNT] = [
     ("deferred_nulls", LiveFlag::DeferredNulls),
     // N25
     ("null_copy", LiveFlag::NullCopy),
+    ("mesh_clear", LiveFlag::MeshClear), // N18
 ];
 
 /// Which v0.2.8 fps-wave default group a live flag belongs to.
@@ -880,40 +880,6 @@ macro_rules! toggled {
     }};
 }
 
-/// N22: whether a switch is set to one of the four words that turn it on (`1`,
-/// `on`, `true`, `yes`, any case). Everything else, `0` included, leaves it off.
-fn n22_says_on(name: &str) -> bool {
-    std::env::var_os(name).is_some_and(|v| {
-        let v = v.to_string_lossy();
-        matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes")
-    })
-}
-
-/// `VICTORY_N22_GRENZEN=1`: the three descriptor warnings of the baseline
-/// (`buffer view not on an element`, `unordered buffer view …`, `constant
-/// buffer not 256-byte aligned`) get a second line with their reason, and once
-/// every 10 s their sum (`crate::n22_grenzen`). Default OFF. // N22
-pub(crate) fn n22_grenzen() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| n22_says_on("VICTORY_N22_GRENZEN"))
-}
-
-/// `VICTORY_N22_CBV=1`: what a title slot's constant buffer would need to be
-/// read as raw bytes instead of a constant buffer view — on 16 bytes, and on
-/// 256 for the host's own view — counted, one line every 10 s. Default OFF
-/// (`bound.rs`/`cbv_raw.rs` of the lab, report only). // N22
-pub(crate) fn n22_cbv() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| n22_says_on("VICTORY_N22_CBV"))
-}
-
-/// `VICTORY_N22_BOUND=1`: the GPU base of the view heap a list had set and the
-/// first forty `OMSetRenderTargets` bindings (`crate::n22_grenzen`, after
-/// `bound.rs` of the lab). Default OFF, report only. // N22
-pub(crate) fn n22_bound() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| n22_says_on("VICTORY_N22_BOUND"))
-}
 
 /// N19/N20: whether `value` is one of the four words that switch one on
 /// (`1`, `on`, `true`, `yes`). Spaces and quotes around it are ignored: the
@@ -999,6 +965,41 @@ pub(crate) fn set_switch_report() -> (usize, String) {
         .collect::<Vec<_>>()
         .join(" ");
     (entries.len(), list)
+}
+
+/// N22: whether a switch is set to one of the four words that turn it on (`1`,
+/// `on`, `true`, `yes`, any case). Everything else, `0` included, leaves it off.
+fn n22_says_on(name: &str) -> bool {
+    std::env::var_os(name).is_some_and(|v| {
+        let v = v.to_string_lossy();
+        matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes")
+    })
+}
+
+/// `VICTORY_N22_GRENZEN=1`: the three descriptor warnings of the baseline
+/// (`buffer view not on an element`, `unordered buffer view …`, `constant
+/// buffer not 256-byte aligned`) get a second line with their reason, and once
+/// every 10 s their sum (`crate::n22_grenzen`). Default OFF. // N22
+pub(crate) fn n22_grenzen() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| n22_says_on("VICTORY_N22_GRENZEN"))
+}
+
+/// `VICTORY_N22_CBV=1`: what a title slot's constant buffer would need to be
+/// read as raw bytes instead of a constant buffer view — on 16 bytes, and on
+/// 256 for the host's own view — counted, one line every 10 s. Default OFF
+/// (`bound.rs`/`cbv_raw.rs` of the lab, report only). // N22
+pub(crate) fn n22_cbv() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| n22_says_on("VICTORY_N22_CBV"))
+}
+
+/// `VICTORY_N22_BOUND=1`: the GPU base of the view heap a list had set and the
+/// first forty `OMSetRenderTargets` bindings (`crate::n22_grenzen`, after
+/// `bound.rs` of the lab). Default OFF, report only. // N22
+pub(crate) fn n22_bound() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| n22_says_on("VICTORY_N22_BOUND"))
 }
 
 #[cfg(test)]
