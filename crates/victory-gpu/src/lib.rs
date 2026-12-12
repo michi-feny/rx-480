@@ -158,6 +158,17 @@ pub mod shader_cache;
 mod shader_replace;
 #[cfg(windows)]
 mod memory;
+/// N7 (`VICTORY_MEM_PLATEAU=1`, Vorgabe AUS): der OS-Commit-Zensus des eigenen
+/// Prozesses mit absichtlich nicht-additivem Eigentuemer (`topf:` je Art des
+/// Adressraums); daneben die Buchhaltung je Allokationsstelle, die der
+/// CPU-Test `tests/plateau_cpu.rs` als `GlobalAlloc` setzt.
+#[cfg(windows)]
+mod mem_plateau;
+/// N7 (`VICTORY_MEMWER=1` / `VICTORY_MEMWACHS=1`, beide Vorgabe AUS): welcher
+/// benannte Topf im Weltlauf zulegt und seit welchem Frame — je Topf eine
+/// `topf:`-Zeile aus Zahlen, die der Baum schon fuehrt.
+#[cfg(all(windows, feature = "diagnostics"))]
+mod memwer;
 #[cfg(windows)]
 mod shadow;
 #[cfg(windows)]

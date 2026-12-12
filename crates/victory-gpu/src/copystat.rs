@@ -1289,6 +1289,11 @@ pub(crate) fn presented() {
     PRESENTED_AT.store(now_us(), Relaxed);
     RECORDED_SINCE.store(false, Relaxed);
     SUBMITTED_SINCE.store(false, Relaxed);
+    // N7: die beiden Speicher-Sonden haengen am presented frame (ohne
+    // Schalter je ein `OnceLock`-Load und ein Taktvergleich, sonst nichts).
+    crate::mem_plateau::tick(crate::frames_begun());
+    #[cfg(feature = "diagnostics")]
+    crate::memwer::tick(crate::frames_begun());
 }
 
 fn page_faults() -> u64 {

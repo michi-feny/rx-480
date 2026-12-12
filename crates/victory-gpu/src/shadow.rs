@@ -358,6 +358,25 @@ pub(crate) fn buffers_without_card() -> u64 {
 pub(crate) fn card_refused() -> u64 {
     CARD_REFUSED[0].load(Ordering::Relaxed)
 }
+/// N7: the least and most bytes one card copy may take (`card_limits`), for
+/// the census's card line. Only read.
+pub(crate) fn card_line_limits() -> (u64, u64) {
+    card_limits()
+}
+
+/// N7: the buffers turned down for want of room since the start — how many,
+/// and their bytes. Only read ([`CARD_REFUSED`]).
+pub(crate) fn card_refused_counts() -> [u64; 2] {
+    [
+        CARD_REFUSED[0].load(Ordering::Relaxed),
+        CARD_REFUSED[1].load(Ordering::Relaxed),
+    ]
+}
+
+/// N7: the bytes all card copies made hold now ([`CARD_BYTES`]). Only read.
+pub(crate) fn card_copies_bytes() -> u64 {
+    CARD_BYTES[0].load(Ordering::Relaxed)
+}
 
 /// The bytes of the card's memory the texture queue leaves free for card
 /// copies of title buffers not made yet ([`card_room_kept_on`]): 0 with
@@ -408,7 +427,7 @@ fn card_retry_on() -> bool {
 /// every copy was turned down (50 of them, 153 MB, read as zeros). This
 /// switch says the line without the launcher, so that it can be tried — the
 /// 80/97 rule itself is untouched.
-fn card_line_hundredths() -> u64 {
+pub(crate) fn card_line_hundredths() -> u64 {
     static HUNDREDTHS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *HUNDREDTHS.get_or_init(|| {
         let standing = if card_room_kept_on() { 97 } else { 80 };
