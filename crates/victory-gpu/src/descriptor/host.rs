@@ -7082,6 +7082,27 @@ fn make_twinned(
             }
             const BUFFER: u32 = 1;
             if resource[0] != BUFFER {
+                // N25 (`crate::n25_null`): counted always, so the cases that
+                // come by are known before and after the switch.
+                crate::n25_null::note_unmirrored(resource, desc);
+                // N25 (`VICTORY_NULL_COPY=1`): the slot gets a copy of its own
+                // with unordered access, kept in step with the host copy the
+                // shader views of the texture read, instead of a null view.
+                if let Some(ziel) = crate::n25_null::rescue(resource, desc) {
+                    let words: &[u32; 10] = desc[..10].try_into().unwrap_or(&[0; 10]);
+                    let view = uav_desc(words);
+                    // SAFETY: a live texture of ours (the rescue keeps it alive)
+                    // and a slot of our heap.
+                    unsafe {
+                        device.CreateUnorderedAccessView(
+                            &ziel,
+                            None::<&ID3D12Resource>,
+                            Some(&view),
+                            at,
+                        )
+                    };
+                    return Some(Some(ziel));
+                }
                 // shortcut: unordered access to a texture the title placed
                 // itself is not mirrored; give it a resource as shader
                 // views of such textures get when a dispatch writes one.

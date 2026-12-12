@@ -9983,6 +9983,10 @@ impl HostList {
         self.twins_to_depth();
         self.emu_slots_restore();
         self.textures_back();
+        // N25 (`crate::n25_null`): what this list wrote through the unordered
+        // views of placed textures the host does not mirror goes back into
+        // the host copies their shader views read.
+        crate::n25_null::land(self);
         let scratch = self.indirect_args.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some((scratch, _)) = scratch {
             self.indirect_common(&scratch);

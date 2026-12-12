@@ -209,6 +209,15 @@ pub(crate) enum LiveFlag {
 
 #[cfg(windows)]
 const LIVE_COUNT: usize = 82;
+    // N25: an unordered view of a texture the title placed, which the host does
+    // not mirror, gets a copy of its own and what is written through it is
+    // copied back into the host copy the shader views read
+    // (`VICTORY_NULL_COPY`, default OFF, `crates/victory-gpu/src/n25_null.rs`).
+    NullCopy = 79,
+}
+
+#[cfg(windows)]
+const LIVE_COUNT: usize = 80;
 
 #[cfg(windows)]
 const LIVE_KEYS: [(&str, LiveFlag); LIVE_COUNT] = [
@@ -294,6 +303,8 @@ const LIVE_KEYS: [(&str, LiveFlag); LIVE_COUNT] = [
     ("twin_shift", LiveFlag::TwinShift),
     ("ambient_larpfall", LiveFlag::AmbientLarpFall),
     ("deferred_nulls", LiveFlag::DeferredNulls),
+    // N25
+    ("null_copy", LiveFlag::NullCopy),
 ];
 
 /// Which v0.2.8 fps-wave default group a live flag belongs to.

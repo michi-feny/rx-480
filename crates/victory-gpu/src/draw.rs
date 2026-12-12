@@ -9271,6 +9271,13 @@ fn readable(list: &HostList, kind: ResourceType, view: &View) {
                 crate::list::ensure_state(list, *resource as This, UNORDERED_ACCESS);
             }
         }
+        // N25 (`crate::n25_null`): an unordered view of a placed texture the
+        // host does not mirror. The slot got a rescue copy of its own; it is
+        // brought up to date with the host copy here, and copied back when
+        // the list closes.
+        (View::Placed(true, resource, desc), ResourceType::Uav) if resource[0] != 1 => {
+            crate::n25_null::written(list, resource, desc);
+        }
         _ => {}
     }
 }

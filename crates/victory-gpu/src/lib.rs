@@ -40,6 +40,8 @@ mod faultbook;
 #[cfg(windows)]
 mod cores;
 pub mod descriptor;
+#[cfg(windows)]
+mod n25_null;
 pub mod device;
 mod n21_strom; // N21: the console's 0x1c8 / 0x218 pipeline descriptions
 #[cfg(windows)]
