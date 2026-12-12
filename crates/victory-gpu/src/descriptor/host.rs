@@ -2995,7 +2995,7 @@ impl HostHeap {
             let Some(view) = view_at(key as u32, (key >> 32) as u32) else {
                 continue;
             };
-            if let Some(kept) = make(&view, self.at(slot)) {
+            if let Some(kept) = make_twinned(&view, self.at(slot), None, Some(slot)) {
                 self.put(slot);
                 self.keep(slot, kept);
                 remade += 1;
@@ -3316,6 +3316,12 @@ impl HostHeap {
             }
             if let Some(kept) = make(&view, self.at(f.index)) {
                 self.note_kind(f.index, view_slot_kind(&view));
+            let made = make_twinned(&view, self.at(f.index), None, Some(f.index));
+            if made.is_none() {
+                // Nothing was written: the slot keeps what it showed (probe).
+                crate::null_slot::landed(f.index, crate::null_slot::Kind::of(&view), false);
+            }
+            if let Some(kept) = made {
                 #[cfg(feature = "diagnostics")]
                 note_before(f.index, shown, if f.late.is_some() { "shown after its upload" } else { "flip" });
                 self.put(f.index);
@@ -3946,6 +3952,8 @@ impl HostHeap {
         let _making = super::enter_view_make();
         let kept = make_twinned(view, self.at(index), self.twin(index));
         self.table_word(index, if kept.is_some() { slot_word(view) | twin_by_bits() } else { 0 });
+        let kept = make_twinned(view, self.at(index), self.twin(index), Some(index));
+        self.table_word(index, if kept.is_some() { slot_word(view) } else { 0 });
         if kept.is_some() {
             self.put(index);
         } else {
@@ -4277,7 +4285,7 @@ impl HostHeap {
             } else {
                 None
             };
-            let kept = make_twinned(&view, slot_at(at), twin_slot)?;
+            let kept = make_twinned(&view, slot_at(at), twin_slot, None)?;
             let texture = is_texture_view(&view);
             let view_kind = crate::draw::view_kind(&view);
             let eff_kind = used_kind.or_else(|| is_selected.then_some(view_kind).flatten());
@@ -4469,7 +4477,7 @@ impl HostHeap {
                     } else {
                         None
                     };
-                    let kept = make_twinned(&view, slot_at(at), twin_slot)?;
+                    let kept = make_twinned(&view, slot_at(at), twin_slot, None)?;
                     let listed = Listed {
                         kind: crate::draw::view_kind(&view),
                         texture: is_texture_view(&view),
@@ -4531,7 +4539,7 @@ impl HostHeap {
                 } else {
                     None
                 };
-                let kept = make_twinned(&view, views.slot(at), twin_slot)?;
+                let kept = make_twinned(&view, views.slot(at), twin_slot, None)?;
                 let listed = Listed {
                     kind: crate::draw::view_kind(&view),
                     texture: is_texture_view(&view),
@@ -4607,6 +4615,9 @@ impl HostHeap {
     fn put_null_for(&self, view: &View, to: u32) {
         self.note_written(to);
         null_for(view, self.cpu(to));
+        // Probe (`VICTORY_NULL_SLOT_LOG`): the slot of a view the host could
+        // not make gets a null view here, not from `copy_nulls`.
+        crate::null_slot::landed(to, crate::null_slot::Kind::of(view), true);
     }
 
     fn put_null_by_kind(&self, kind: u8, to: u32) {
@@ -5383,7 +5394,7 @@ impl HostHeap {
             let kept = if later {
                 None
             } else {
-                make_twinned(&view, self.at(index), self.twin(index))
+                make_twinned(&view, self.at(index), self.twin(index), Some(index))
             };
             // The title slot's twin shift (0 for a twin where the view
             // begins, or none): the table must not keep an old view's.
@@ -6876,18 +6887,23 @@ fn constant_twinned(
 }
 
 /// Makes the host descriptor for `view` at `at`: the host resource it
-/// views, or `None` if it cannot.
+/// views, or `None` if it cannot. [`make_twinned`] for a caller that does not
+/// know the host slot (tests).
+#[cfg(test)]
 fn make(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<Kept> {
-    make_twinned(view, at, None)
+    make_twinned(view, at, None, None)
 }
 
 /// [`make`]; `twin`: where the raw twin of a buffer view goes
 /// ([`raw_twins`]; a constant buffer's is the same view again, other views
-/// have none).
+/// have none). `slot`: the host slot the view is made for, for the probe
+/// `VICTORY_NULL_SLOT_LOG` (`crate::null_slot`; `None` where the caller does
+/// not know it).
 fn make_twinned(
     view: &View,
     at: D3D12_CPU_DESCRIPTOR_HANDLE,
     twin: Option<D3D12_CPU_DESCRIPTOR_HANDLE>,
+    slot: Option<u32>,
 ) -> Option<Kept> {
     TWIN_BY.with(|c| c.set(0));
     let host = host()?;
@@ -7098,7 +7114,7 @@ fn make_twinned(
         }
         View::Placed(unordered, resource, desc) => {
             if let Some(placed) = placed_texture(view) {
-                return make(&placed.view, at);
+                return make_twinned(&placed.view, at, None, slot);
             }
             const BUFFER: u32 = 1;
             if resource[0] != BUFFER {
@@ -7123,6 +7139,10 @@ fn make_twinned(
                     };
                     return Some(Some(ziel));
                 }
+                // Probe (`VICTORY_NULL_SLOT_LOG`): why the host has no view of
+                // the placed texture at all â€” after N25, so a rescued case
+                // (its slot gets a texture) sets nothing.
+                crate::null_slot::miss(slot, crate::null_slot::why_of(*unordered, resource));
                 // shortcut: unordered access to a texture the title placed
                 // itself is not mirrored; give it a resource as shader
                 // views of such textures get when a dispatch writes one.
@@ -7766,6 +7786,8 @@ fn copy_cached_null(at: D3D12_CPU_DESCRIPTOR_HANDLE, slot: usize) -> bool {
     };
     // SAFETY: `at` is a live CBV/SRV/UAV descriptor slot and `src` is in `NULL_CACHE`.
     unsafe { host.device.CopyDescriptorsSimple(1, at, src, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) };
+    // Probe (`VICTORY_NULL_SLOT_LOG`): this null was copied, not made.
+    crate::null_slot::copied();
     true
 }
 
