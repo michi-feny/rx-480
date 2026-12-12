@@ -1119,6 +1119,16 @@ pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
     if !list.first_use(resource as usize) && staged_from(resource) <= first {
         return;
     }
+    // F188 (`VICTORY_TEXNACH=1`, off by default): the first copy came when the
+    // title had only announced the texture, the pixels follow frames later. If
+    // one of the distances in `crate::texnach` (4/12/40/120/400 frames, or
+    // 1/3/10/30/120 s) has passed, the staging buffer is dropped: this step
+    // reads title memory **now** and records the copy again. No second drawing
+    // path, no waiting in the drawing path. With the switch off this is one
+    // `OnceLock` look.
+    if crate::texnach::due(resource as usize) {
+        unstage(resource);
+    }
     let Some(copy) = crate::resource::host_copy(resource) else {
         return;
     };
@@ -1273,6 +1283,9 @@ impl PreludeUpload {
         let texture = &self.copy.texture;
         // A host copy made whole from the store (`crate::texstore`): its larger
         // levels, once, before the ones from title memory.
+        // F188 (`VICTORY_TEXNACH`): the frame of this first copy is the mark
+        // the distances are counted from (`crate::texnach`, only with the switch).
+        crate::texnach::first_copy(self.resource);
         let prefill = self.copy.prefill.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some((levels, bytes)) = prefill
             && prefill_levels(&mut keep, cmd_list, &self.copy, levels, &bytes)
@@ -1753,6 +1766,9 @@ impl Staging {
             let changed = with_read(size, |read| {
                 rstat::timed(rstat::T_COPY, || crate::host::copy_mapped(read.as_mut_ptr(), self.memory, size, false));
                 let hash = rstat::timed(rstat::T_DIGEST, || digest(read));
+            // F188: a copy without content (all zeros) is counted
+            // (`crate::texnach`, one `OnceLock` look with the switch off).
+            crate::texnach::saw(self.memory as usize, size, hash);
                 if last.hash == Some(hash) {
                     return false;
                 }

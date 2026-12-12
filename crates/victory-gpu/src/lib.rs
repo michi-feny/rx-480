@@ -140,6 +140,8 @@ mod ab;
 #[cfg(windows)]
 mod tdr;
 #[cfg(windows)]
+mod texnach;
+#[cfg(windows)]
 mod hang_guard;
 #[cfg(windows)]
 pub mod title_tune;
