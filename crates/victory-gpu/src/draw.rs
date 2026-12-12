@@ -3655,24 +3655,46 @@ impl State {
                     once!(width, height, depth, "wave scratch exceeds the per-dispatch limit");
                     return false;
                 };
-                let Some(buffer) = crate::host::host().and_then(|host| host.uav_buffer(bytes.max(4))) else {
-                    return false;
+                // V3b (`VICTORY_MESH_POOL=1`, default off): the wave scratch comes
+                // from this list's own chunks instead of a fresh buffer per
+                // dispatch. Each dispatch gets its own bytes inside a chunk, and
+                // the chunks go back when the list is reset (`HostList::reset`),
+                // so the allocator does what the per-dispatch buffer did - only
+                // without a `CreateCommittedResource` per dispatch. Off (or no
+                // buffer): exactly the old path.
+                let region = crate::mesh_pool::on().then(|| list.mesh_scratch(bytes)).flatten();
+                let gpu = match region {
+                    Some(region) => {
+                        if crate::mesh_pool::clear_on() && region.clear_len > 0
+                            && let Some(host) = crate::host::host()
+                        {
+                            crate::mesh_pool::clear_region(host, list, &region.buffer, region.offset, region.clear_len);
+                        }
+                        if region.fresh {
+                            // SAFETY: an open list; the chunk was just made (in
+                            // COMMON) and no pass has touched it yet.
+                            unsafe {
+                                l.ResourceBarrier(&[crate::host::transition(
+                                    &region.buffer,
+                                    windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATE_COMMON,
+                                    windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                )]);
+                            }
+                        }
+                        list.keep(&region.buffer);
+                        // SAFETY: live D3D12 resource kept alive by `list`.
+                        let base = unsafe { region.buffer.GetGPUVirtualAddress() };
+                        base + region.offset
+                    }
+                    None => {
+                        let Some(buffer) = crate::host::host().and_then(|host| host.uav_buffer(bytes.max(4))) else {
+                            return false;
+                        };
+                        list.keep(&buffer);
+                        // SAFETY: live D3D12 resource kept alive by `list`.
+                        unsafe { buffer.GetGPUVirtualAddress() }
+                    }
                 };
-                let has_grid_words = stage.user_data.is_some()
-                    && t.host
-                        .user_data
-                        .iter()
-                        .any(|u| u.root == RootType::Other(victory_shader::emit::USER_GROUPS_X))
-                    && t.host
-                        .user_data
-                        .iter()
-                        .any(|u| u.root == RootType::Other(victory_shader::emit::USER_GROUPS_Y));
-                if !has_grid_words {
-                    return false;
-                }
-                list.keep(&buffer);
-                // SAFETY: live D3D12 resource kept alive by `list`.
-                let gpu = unsafe { buffer.GetGPUVirtualAddress() };
                 match target {
                     BindTarget::Immediate { dst_compute } => {
                         if !self.state_cache.hit_or_set_root(*dst_compute, param, CachedRoot::Uav(gpu)) {
@@ -6227,6 +6249,10 @@ impl State {
             once!(emu.group_stride_bytes, "emulated mesh group stride exceeds scratch capacity");
             return false;
         }
+        // V3 (`VICTORY_DISPATCH_CHECK=1`, default off): the group count of this
+        // dispatch against the scratch it writes into. Reported only - a "no"
+        // here never drops the draw (`n12a_fix.rs` decides that).
+        crate::mesh_pool::dispatch_mesh_check(1, x, emu, bufs.out_size);
         // Fast path (`VICTORY_EMU_DIRECT_BATCH=1`, default ON under Ping-Pong):
         // batch direct `draw_mesh(x)` right into the active Ping-Pong bank using
         // exact `x * group_bytes` L2-hot sub-allocation and wave-ballot index
@@ -7985,6 +8011,9 @@ impl State {
                 why("emulated mesh group stride exceeds scratch capacity");
                 return false;
             }
+            // V3 (`VICTORY_DISPATCH_CHECK=1`, default off): one record's groups
+            // (the clamp's ceiling `capacity`) against its slot. Report only.
+            crate::mesh_pool::dispatch_mesh_check(2, capacity, emu, slot_bytes);
             Some((bufs, capacity, emu.max_primitives * 3, slot_bytes))
         } else {
             None
@@ -8838,6 +8867,10 @@ impl State {
                 why("emulated mesh group stride exceeds scratch capacity");
                 return false;
             }
+            // V3 (`VICTORY_DISPATCH_CHECK=1`, default off): `max` records of
+            // `capacity` groups each into one scratch buffer. Report only.
+            crate::mesh_pool::dispatch_mesh_check(3, capacity, emu, bufs.out_size);
+            crate::mesh_pool::dispatch_range_check(3, [max, 1, 1], &bufs.out_buf, 0, bufs.out_size);
             self.early_textures(list, p, false);
             if crate::host::walls_trace() {
                 self.walls_census(p, false);

@@ -240,6 +240,11 @@ mod wc;
 /// and dispatches are not recorded at all ([`skip_file`]).
 #[cfg(windows)]
 mod skip_file;
+/// V3 (`VICTORY_MESH_POOL=1`, `VICTORY_DISPATCH_CHECK=1`, both default **off**):
+/// the boundary checks of an indirect mesh dispatch against its buffer (report
+/// only) and a scratch pool of chunks **per list** for the emulated-mesh output.
+#[cfg(windows)]
+mod mesh_pool;
 #[cfg(windows)]
 pub use wc::title_memory_protection;
 

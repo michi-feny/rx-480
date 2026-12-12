@@ -2018,6 +2018,10 @@ pub(crate) struct HostList {
     /// Scratch buffers of the batched clamps (`crate::indirect::batch`), and
     /// how many batches of this recording have a place in them.
     batch_args: Mutex<(Vec<ID3D12Resource>, u32)>,
+    /// V3 (`VICTORY_MESH_POOL=1`, default **off**): chunks of this list's own
+    /// scratch for the emulated-mesh output, handed back at its reset
+    /// ([`crate::mesh_pool`]). Empty and never touched with the switch off.
+    pub(crate) mesh_pool: Mutex<crate::mesh_pool::Pool>,
     /// Bitmask of `MeshEmuBuffers::slots` (or Ping-Pong banks `0..2`) currently
     /// left in `emu_read_state()` on this list; all cleared back to
     /// `UNORDERED_ACCESS` before reuse or on `close()`.
@@ -6642,6 +6646,7 @@ impl Host {
                 card_budget: OnceLock::new(),
                 indirect_args: Mutex::default(),
                 batch_args: Mutex::default(),
+                mesh_pool: Mutex::default(),
                 emu_in_srv: AtomicU16::new(0),
                 emu_meta_indirect: std::sync::atomic::AtomicU8::new(0),
                 vrs_rate: std::sync::atomic::AtomicU8::new(0),
@@ -9469,6 +9474,19 @@ impl Host {
 }
 
 impl HostList {
+    /// V3 (`VICTORY_MESH_POOL=1`, default **off**): a region of a chunk of this
+    /// list for the emulated-mesh output, or `None` when no buffer could be
+    /// made (the caller then takes its old path).
+    ///
+    /// The wave scratch of a dispatch takes its bytes here (`draw.rs`,
+    /// `SLOT_WAVE_SCRATCH`) while `VICTORY_MESH_POOL=1`.
+    pub(crate) fn mesh_scratch(&self, len: u64) -> Option<crate::mesh_pool::Region> {
+        self.mesh_pool
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .region(len)
+    }
+
     /// The timestamp heap and its read-back buffer (diagnostics, timing on).
     #[cfg(feature = "diagnostics")]
     fn stamps(&self) -> Option<&(ID3D12QueryHeap, ID3D12Resource)> {
@@ -10158,6 +10176,15 @@ impl HostList {
         #[cfg(feature = "diagnostics")]
         let started = std::time::Instant::now();
         let _resetting = crate::timeline::span("resetting a host list");
+        // V3: this list's own scratch chunks go back to the pool's free list.
+        // Its work has completed (D3D12 only lets an allocator be reset after
+        // its lists have run), so nothing can still read the bytes. With the
+        // switch off the pool is empty and this is one lock of a mutex that
+        // never held anything.
+        self.mesh_pool
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .recycle();
         self.forget();
         // Its prelude's allocator: the prelude ran with its last submission
         // (with the pool let go here; without it reset when next recorded).
