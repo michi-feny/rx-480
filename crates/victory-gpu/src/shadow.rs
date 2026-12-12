@@ -7928,11 +7928,11 @@ pub(crate) fn exact(address: u64, len: u64) -> Option<Arc<Shadow>> {
     const MANY_POOLED: usize = 4096;
     const LATELY_POOLED: u64 = 16_384;
     const SWEEP_STRIDE: u64 = 256;
-    /// The largest, and no view the title made on purpose: off its dwords.
-    const MOST: u64 = 64 << 20;
-    if len == 0 || len > MOST || !address.is_multiple_of(4) {
-        return None;
-    }
+    // N12b: die Kopie deckt die ganze Sicht (aufgerundet auf die Elemente) und
+    // jeder Verweigerung ihr Grund (`VICTORY_COPYSUB=1`; ohne den Schalter
+    // genau der alte Waechter `len == 0 || len > MOST || !address % 4`, ein
+    // OnceLock-Blick). `MOST` steht als `n12b_deckung::MOST`.
+    let (address, len) = crate::n12b_deckung::anfrage(address, len)?;
     EXACT_STATS[0].fetch_add(1, Ordering::Relaxed);
     if !exact_pool_on() {
         let mut guard = EXACT.lock().unwrap_or_else(|e| e.into_inner());

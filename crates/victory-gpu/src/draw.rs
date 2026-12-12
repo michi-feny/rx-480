@@ -4405,6 +4405,7 @@ impl State {
                     // Whether its pages are the title's at other addresses
                     // too: what is written there is told of there alone.
                     let elsewhere = crate::inplace::shown_elsewhere(at as usize & !0xffff, (at + len) as usize);
+                    crate::n12b_deckung::anderswo(elsewhere.len()); // N12b
                     let first = heap.handle(index).and_then(crate::descriptor::view).map_or(0, |view| match view {
                         View::Placed(false, _, desc) => crate::resource::first_mip(&desc),
                         _ => 0,
@@ -4776,6 +4777,7 @@ impl State {
             let n = HEAP_TEXTURES_RECHECKED[1].fetch_add(1, Ordering::Relaxed);
             if n < 200 || n.is_multiple_of(1000) {
                 let elsewhere = crate::inplace::shown_elsewhere(at as usize & !0xffff, (at + len) as usize);
+                crate::n12b_deckung::anderswo(elsewhere.len()); // N12b
                 let first = heap.handle(index).and_then(crate::descriptor::view).map_or(0, |view| match view {
                     View::Placed(false, _, desc) => crate::resource::first_mip(&desc),
                     _ => 0,

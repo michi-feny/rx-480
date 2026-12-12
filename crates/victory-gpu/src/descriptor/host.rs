@@ -1915,6 +1915,12 @@ fn view_home(
     len: u64,
     (stride, raw, format, unordered): (u32, bool, u32, bool),
 ) -> std::sync::Arc<crate::shadow::Shadow> {
+    // N12b: deckt die Kopie die ganze Sicht ab? Wenn nicht, bekommt sie eine
+    // Kopie ihrer eigenen Bytes ueber die ganze Spanne (`VICTORY_COPYSUB=1`;
+    // ohne den Schalter ein OnceLock-Blick und `None`).
+    if let Some(home) = crate::n12b_deckung::sicht(&shadow, start, len, crate::resource::element(format).map_or(0, |(bytes, _)| bytes), unordered) {
+        return home;
+    }
     let Some(offset) = shadow.offset_in(start).map(|_| shadow.offset(start)) else {
         return shadow;
     };
