@@ -418,6 +418,7 @@ impl LiveFlag {
             Self::TexTurnSpread => "VICTORY_TEX_TURN_SPREAD",
             Self::TexPace => "VICTORY_TEX_PACE",
             Self::Vram4gbGuard => "VICTORY_VRAM_4GB_GUARD",
+            Self::MeshClear => "VICTORY_MESH_CLEAR", // N18
             _ => return None,
         })
     }

@@ -8271,6 +8271,14 @@ impl State {
                             let (ref sb, sgpu) = bufs.slots[slot];
                             (0, slot, sb, sgpu, &bufs.meta_buf, bufs.meta_gpu)
                         };
+                    // N18: dieser Bereich des Ersatzpuffers stand bis eben noch
+                    // voll Bytes der vorigen Aufzeichnung (nur die erste
+                    // Auslieferung eines Puffers ist genullt). Mit
+                    // VICTORY_MESH_CLEAR=1 wird er vorher geleert.
+                    if crate::n18_meshclear::on() {
+                        let at = slot_gpu - unsafe { slot_buf.GetGPUVirtualAddress() };
+                        crate::n18_meshclear::clear(list, slot_buf, at, slot_bytes);
+                    }
                     self.early_textures(list, p, false);
                     if crate::host::walls_trace() {
                         self.walls_census(p, false);

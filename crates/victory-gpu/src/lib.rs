@@ -47,6 +47,8 @@ mod n21_strom; // N21: the console's 0x1c8 / 0x218 pipeline descriptions
 #[cfg(windows)]
 mod draw;
 #[cfg(windows)]
+mod n18_meshclear;
+#[cfg(windows)]
 mod draw_map;
 pub mod dxgi;
 #[cfg(windows)]
