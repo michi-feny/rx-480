@@ -50,6 +50,11 @@ mod draw;
 mod n18_meshclear;
 #[cfg(windows)]
 mod draw_map;
+// N9 probes (each switchable, default off; depth is a guard, not a probe).
+mod depth;
+mod last_ops;
+mod list_probe;
+mod removal_speak;
 pub mod dxgi;
 #[cfg(windows)]
 mod ebenen;

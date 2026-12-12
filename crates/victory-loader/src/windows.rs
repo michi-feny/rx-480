@@ -123,6 +123,13 @@ pub fn load(prepared: &PreparedImage, dir: &Path) -> Result<LoadedImage> {
         // SAFETY: just mapped, and no title code has run.
         unsafe { crate::tls::redirect(loaded.base(), &loaded.info) }?;
     }
+    // The GPU Loc Sig probe's hook, if `VICTORY_PROBE_HOOK=1`: the site's
+    // bytes are checked first, so another build is left alone; without the
+    // switch this returns before touching anything.
+    // SAFETY: just mapped, and no title code has run.
+    unsafe {
+        crate::probe_hook::apply_asked(loaded.base(), loaded.info.size_of_image as usize);
+    }
     tracing::info!(
         base = format_args!("{:#x}", loaded.base()),
         preferred = format_args!("{:#x}", loaded.info.image_base),

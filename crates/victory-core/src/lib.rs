@@ -6,6 +6,14 @@
 //! * [`logging`]: one tracing setup for all binaries.
 
 pub mod config;
+/// What to print when the guest crashes: the parts that have something to say
+/// (a ring buffer of the last fallback actions, `victory-gpu`) register here,
+/// so the crash reporter (`victory-loader`) reaches them without depending on
+/// them.
+pub mod crash_hook;
+/// The GPU Loc Sig probe's first call, seen from the title's code.
+pub mod nullwatch;
+pub mod probe;
 pub mod logging;
 pub mod pad;
 pub mod policy;

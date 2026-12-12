@@ -467,6 +467,18 @@ unsafe fn sse4a(code: *const u8, xmm: &mut [M128A; 16]) -> Option<usize> {
 }
 
 unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
+    // Q4 (N9): the last instrumented graphics calls, kept for a null write.
+    // SAFETY: the system passes valid exception pointers.
+    unsafe {
+        let record = &*(*info).ExceptionRecord;
+        victory_core::nullwatch::fault(
+            record.ExceptionCode as u32,
+            record.NumberParameters,
+            record.ExceptionInformation[0],
+            record.ExceptionInformation[1],
+            (*(*info).ContextRecord).Rip,
+        );
+    }
     // an instruction of the console's CPU this one lacks: emulated, the title goes on
     // SAFETY: the system passes valid exception pointers.
     if unsafe { (*(*info).ExceptionRecord).ExceptionCode } == EXCEPTION_ILLEGAL_INSTRUCTION {
@@ -560,6 +572,12 @@ unsafe fn thrown(p: &[usize]) -> String {
 /// # Safety
 /// See [`report_unhandled`].
 unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
+    // What other parts kept for this moment (the fallback ring buffer) - on the
+    // exception that ends the process, before our own lines, since the process
+    // may end right after them.
+    if to_file {
+        victory_core::crash_hook::fire(what);
+    }
     // SAFETY: the system passes valid exception pointers.
     let (record, context) = unsafe { (&*(*info).ExceptionRecord, &*(*info).ContextRecord) };
     let code = record.ExceptionCode;

@@ -30,6 +30,8 @@ mod crash;
 pub mod descriptor_sites;
 pub mod frame_rate;
 pub mod prepare;
+#[cfg(windows)]
+pub mod probe_hook;
 pub(crate) mod publish;
 #[cfg(windows)]
 pub mod recomp;
