@@ -102,6 +102,8 @@ pub mod replay;
 mod residency;
 mod fetchmem;
 pub mod resource;
+#[cfg(windows)]
+mod n22_grenzen;
 pub mod root;
 #[cfg(windows)]
 mod safecopy;

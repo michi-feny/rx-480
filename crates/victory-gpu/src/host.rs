@@ -14165,6 +14165,10 @@ impl Meter {
             crate::n12b_deckung::line(frames); // N12b
             crate::descriptor::sync_line(frames);
             late_line(frames);
+            // N22: die Summenlinien der Deskriptor-Grenzen (`VICTORY_N22_GRENZEN=1`,
+            // `VICTORY_N22_CBV=1`; ohne ihren Schalter endet jede an einem
+            // OnceLock-Laden, keine Sperre, keine Allokation).
+            crate::n22_grenzen::line(frames);
             crate::queue::behind_line(frames);
             card_clock_line(frames, ms);
             upq::line(frames);

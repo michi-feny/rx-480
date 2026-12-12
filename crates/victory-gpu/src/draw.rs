@@ -2764,6 +2764,9 @@ impl State {
                 dsv.as_ref().map(std::ptr::from_ref),
             )
         };
+        // N22 (`VICTORY_N22_BOUND=1`, Vorgabe AUS): was unser eigener Bindepfad
+        // hier setzt (Sonde aus `bound.rs`; hoechstens 40 Zeilen, sonst nichts).
+        crate::n22_grenzen::om_set(rtvs.len() as u32, dsv.is_some(), "host");
     }
 
     /// Viewports, scissors, the blend factor and the stencil reference: set
@@ -3212,6 +3215,13 @@ impl State {
             if !heaps.is_empty() {
                 // SAFETY: an open list and shader-visible heaps.
                 unsafe { list.list.SetDescriptorHeaps(&heaps) };
+                // N22 (`VICTORY_N22_BOUND=1`, Vorgabe AUS): der GPU-Fuss des
+                // Sicht-Heaps, den diese Liste jetzt gesetzt hat (Sonde aus
+                // `bound.rs`; 0 = nicht sichtbar oder keiner).
+                crate::n22_grenzen::view_heap_set(heaps[0].as_ref().map_or(0, |h| unsafe {
+                    h.GetGPUDescriptorHandleForHeapStart()
+                }
+                .ptr));
             }
             self.host_heaps = self.heaps;
             self.host_heaps_set = true;

@@ -2877,6 +2877,10 @@ impl Player {
                         false,
                         depth.as_ref().map(|d| d as *const _),
                     );
+                    // N22 (`VICTORY_N22_BOUND=1`, Vorgabe AUS): was der Titel hier
+                    // bindet, hoechstens 40 Zeilen (Sonde aus `bound.rs`; sie
+                    // aendert keine Bindung).
+                    crate::n22_grenzen::om_set(colors.len() as u32, depth.is_some(), "titel");
                 }
                 Cmd::ClearDepth {
                     view: v,

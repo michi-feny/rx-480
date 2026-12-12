@@ -6130,6 +6130,9 @@ fn buffer_srv(
                 element,
                 "buffer view not on an element of its host copy"
             );
+            // N22 (`VICTORY_N22_GRENZEN=1`, Vorgabe AUS): der Grund zur Zeile
+            // oben - Element, Rest des Versatzes, 4-GiB-Ende. Nur melden.
+            crate::n22_grenzen::not_on_element("srv", offset, element, buffer.FirstElement, buffer.NumElements);
             return None;
         }
         buffer.FirstElement += offset / element;
@@ -6137,6 +6140,10 @@ fn buffer_srv(
     let (first, count, stride) = (buffer.FirstElement, buffer.NumElements, buffer.StructureByteStride);
     let raw = buffer.Flags.0 & D3D12_BUFFER_SRV_FLAG_RAW.0 != 0;
     let width = shadow.width();
+    // N22 (`VICTORY_N22_GRENZEN=1`, Vorgabe AUS): eine Sicht, die jenseits der
+    // ersten 4 GiB ihres Puffers endet, wird BENANNT statt still gebunden
+    // (Microsofts Laufzeit nimmt sie nicht an). Gebunden wird wie bisher.
+    crate::n22_grenzen::view_ends("srv", first, count, element, width);
     if !buffer_view_ok(desc.Format, first, count, stride, raw, width) {
         REFUSED_VIEWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         once!(
@@ -6261,6 +6268,9 @@ fn buffer_uav(
     } else {
         if element == 0 || offset % element != 0 {
             once!(offset, element, "unordered buffer view not on an element of its host copy");
+            // N22 (`VICTORY_N22_GRENZEN=1`, Vorgabe AUS): der Grund, wie bei der
+            // Shader-Sicht oben. Nur melden.
+            crate::n22_grenzen::not_on_element("uav", offset, element, buffer.FirstElement, buffer.NumElements);
             return None;
         }
         buffer.FirstElement += offset / element;
@@ -6275,6 +6285,9 @@ fn buffer_uav(
     }
     // SAFETY: a live buffer.
     let width = unsafe { shadow.buffer.GetDesc() }.Width;
+    // N22 (`VICTORY_N22_GRENZEN=1`, Vorgabe AUS): dasselbe Benennen fuer die
+    // ungeordnete Sicht. Gebunden wird wie bisher.
+    crate::n22_grenzen::view_ends("uav", first, count, element, width);
     if !buffer_view_ok(desc.Format, first, count, stride, raw, width) {
         REFUSED_VIEWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         once!(
@@ -6815,6 +6828,9 @@ fn constant_twinned(
     at: D3D12_CPU_DESCRIPTOR_HANDLE,
     twin: Option<D3D12_CPU_DESCRIPTOR_HANDLE>,
 ) -> bool {
+    // N22 (`VICTORY_N22_CBV=1`, Vorgabe AUS): was eine Rohsicht dieses Slots
+    // braucht - auf 16 und auf 256 Byte, gezaehlt, nichts entschieden.
+    crate::n22_grenzen::cbv_slot(gpu, size);
     let Some(host) = host() else { return false };
     // SAFETY: a live buffer.
     let (base, width) = unsafe { (buffer.GetGPUVirtualAddress(), buffer.GetDesc().Width) };
@@ -6891,6 +6907,10 @@ fn make_twinned(
                     address = format_args!("{address:#x}"),
                     "constant buffer not 256-byte aligned on the host"
                 );
+                // N22 (`VICTORY_N22_GRENZEN=1`, Vorgabe AUS): der Grund zur
+                // Zeile oben - Titel-Adresse, Host-Adresse, Rest von 256 und
+                // von 16. Nur melden, die Sicht bleibt verweigert wie bisher.
+                crate::n22_grenzen::cbv_not_aligned(address, gpu, size);
                 return None;
             }
             let desc = D3D12_CONSTANT_BUFFER_VIEW_DESC {
