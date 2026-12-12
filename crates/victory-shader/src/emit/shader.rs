@@ -274,7 +274,22 @@ pub fn constants_raw() -> bool {
         return on;
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("VICTORY_PORT_CBV").is_ok_and(|v| v.trim() == "1"))
+    *ON.get_or_init(|| {
+        let port = std::env::var("VICTORY_PORT_CBV").is_ok_and(|v| v.trim() == "1");
+        // N12a: our tree's name for the same port (`VICTORY_CBV_RAW=1`,
+        // `0x1`/`on`/`true`/`yes`; default off). Nothing new is built here,
+        // the alias only makes our run books work on this base.
+        let raw = std::env::var("VICTORY_CBV_RAW").is_ok_and(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "on" | "true" | "yes"
+            )
+        });
+        if raw && !port {
+            eprintln!("hier bin ich: N12A VICTORY_CBV_RAW=1 (renderer port 5, as VICTORY_PORT_CBV)");
+        }
+        port || raw
+    })
 }
 
 /// See [`RAW_VIEWS`]: where shaders translated now read the buffers they pick (0: in place).

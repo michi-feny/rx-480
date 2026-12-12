@@ -2692,6 +2692,28 @@ thread_local! {
     pub(super) static TEST_F16_NEAREST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
+/// N12a (`VICTORY_DOT4_CONST_FIX=1`, off by default): a dot product of four
+/// signed bytes with a **constant** operand is expanded into four multiply-adds
+/// ([`Lower::dot4`]), because the RX 5700 XT driver folds signed constant bytes
+/// as unsigned (victory-rdna1, GPLv3). The translation differs, so the shader
+/// cache keys on it (`build.rs` lists every `VICTORY_*` name of this crate).
+/// Undo: leave the switch out (or `=0`).
+fn dot4_const_fix() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("VICTORY_DOT4_CONST_FIX").is_ok_and(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "on" | "true" | "yes"
+            )
+        });
+        if on {
+            eprintln!("hier bin ich: N12A VICTORY_DOT4_CONST_FIX=1");
+        }
+        on
+    })
+}
+
 /// `VICTORY_WAVE_OWN_BITS=0`: a wave OR where not every lane runs is refused as before
 /// ([`super::own_bits`]).
 fn own_bits_on() -> bool {
@@ -11376,6 +11398,32 @@ impl<'a> Lower<'a> {
         Ok((r, enable))
     }
 
+    /// N12a (`VICTORY_DOT4_CONST_FIX=1`, [`dot4_const_fix`]): with a constant
+    /// byte operand the dot product of four signed bytes is written out as four
+    /// multiply-adds; without one, and with the switch off, the host's
+    /// `dot4AddPacked` is used as before.
+    fn dot4(&mut self, acc: V, a: V, b: V, constant: bool) -> V {
+        let c = self.cur;
+        if !(constant && dot4_const_fix()) {
+            return self
+                .s
+                .op(c, "dot4AddPacked.i32", Attr::ReadNone, self.s.t.i32, 163, &[acc, a, b]);
+        }
+        let byte = |l: &mut Self, x: V, k: u32| {
+            let up = l.s.m.i32(24 - 8 * k);
+            let x = l.s.m.bin(c, Bin::Shl, x, up);
+            let down = l.s.m.i32(24);
+            l.s.m.bin(c, Bin::AShr, x, down)
+        };
+        let mut sum = acc;
+        for k in 0..4 {
+            let (x, y) = (byte(self, a, k), byte(self, b, k));
+            let product = self.s.m.bin(c, Bin::Mul, x, y);
+            sum = self.s.m.bin(c, Bin::Add, sum, product);
+        }
+        sum
+    }
+
     fn valu_op(&mut self, inst: &Inst, guard: Option<V>) -> Result<(), Why> {
         let Fields::Valu(v) = &inst.fields else {
             unreachable!()
@@ -11594,15 +11642,13 @@ impl<'a> Lower<'a> {
                     return Err("an accumulator");
                 };
                 let acc = self.i32_of(inst.read(Reg::V(reg)).ok_or("an accumulator")?)?;
-                let i32_ty = self.s.t.i32;
-                let r = self.s.op(
-                    c,
-                    "dot4AddPacked.i32",
-                    Attr::ReadNone,
-                    i32_ty,
-                    163,
-                    &[acc, a, bb],
-                );
+                // N12a: a constant byte operand is expanded (`VICTORY_DOT4_CONST_FIX`).
+                let constant = v
+                    .src
+                    .iter()
+                    .take(2)
+                    .any(|o| matches!(o, Operand::Const(_) | Operand::Literal(_)));
+                let r = self.dot4(acc, a, bb, constant);
                 int(self, r)
             }
             "v_dot4_i32_i8" => {
@@ -11630,15 +11676,13 @@ impl<'a> Lower<'a> {
                     xs.push(self.s.m.bin(c, Bin::Or, if lo { top } else { bottom }, hi));
                 }
                 let acc = s(self, 2)?;
-                let i32_ty = self.s.t.i32;
-                let r = self.s.op(
-                    c,
-                    "dot4AddPacked.i32",
-                    Attr::ReadNone,
-                    i32_ty,
-                    163,
-                    &[acc, xs[0], xs[1]],
-                );
+                // N12a: a constant byte operand is expanded (`VICTORY_DOT4_CONST_FIX`).
+                let constant = v
+                    .src
+                    .iter()
+                    .take(2)
+                    .any(|o| matches!(o, Operand::Const(_) | Operand::Literal(_)));
+                let r = self.dot4(acc, xs[0], xs[1], constant);
                 int(self, r)
             }
             "v_mov_b32" => {

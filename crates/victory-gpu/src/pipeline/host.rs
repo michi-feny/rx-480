@@ -1504,9 +1504,26 @@ impl HostPipeline {
             rect_gs = None;
             made = make(&desc, &name(None));
         }
+        // N12a: the refused description corrected and tried again, each step
+        // with its own switch (`n12a_fix`, VICTORY_VREFUSE_FIX=dsv|ziel,
+        // VICTORY_BLEND_SRC1_FIX, VICTORY_PSO_FIX; all off by default). A
+        // rescued pipeline is built under a name of its own, so it never
+        // displaces the correct entry in the library.
+        if made.is_err() {
+            let steps = crate::n12a_fix::ladder(&desc);
+            let basis = if steps.is_empty() { String::new() } else { name(None) };
+            for (grund, fixed) in steps {
+                if let Ok(pso) = make(&fixed, &format!("{basis}+n12a:{grund}")) {
+                    crate::n12a_fix::rescued(grund);
+                    made = Ok(pso);
+                    break;
+                }
+            }
+        }
         let pso = match made {
             Ok(pso) => pso,
             Err(e) => {
+                crate::n12a_fix::refused();
                 tracing::warn!(error = %e, ?shaders, state = %g.describe(), "host pipeline refused");
                 host.log_messages();
                 return None;

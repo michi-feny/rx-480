@@ -5649,6 +5649,7 @@ fn late_line(frames: f64) {
     card_steps::log(frames);
     crate::port::log(frames);
     crate::port_cbv::log(frames);
+    crate::n12a_fix::line();
     crate::watch::port_guard_line(frames);
     if crate::watch::guard_batch() {
         let n = crate::watch::guard_ahead_counts(frames);
