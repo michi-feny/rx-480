@@ -77,6 +77,8 @@ mod draw;
 #[cfg(windows)]
 mod n18_meshclear;
 #[cfg(windows)]
+mod mesh_bind;
+#[cfg(windows)]
 mod draw_map;
 // N9 probes (each switchable, default off; depth is a guard, not a probe).
 mod depth;

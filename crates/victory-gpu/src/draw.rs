@@ -104,6 +104,14 @@ impl TablePlan {
     }
 }
 
+impl TablePlan {
+    /// How many table descriptors the plan asks for: what [`State::tables`]
+    /// makes at most, and the number a narrow bind leaves out.
+    pub(crate) fn entries(&self) -> usize {
+        self.direct.len()
+    }
+}
+
 impl TableGroup {
     fn entry(&self, descriptor: u32) -> Option<&UsedResource> {
         let i = self
@@ -1010,6 +1018,10 @@ pub(crate) struct State {
     /// Reusable flat compute binding & constant arenas for `@mesh_multi_ei=1`.
     emu_cs_flat_binds: Vec<FlatGfxBind>,
     emu_cs_flat_consts: Vec<u32>,
+    /// The `VICTORY_MESH_BIND` stage in force while the emulated mesh's
+    /// compute pass is bound (`crate::mesh_bind`): `None` outside that pass,
+    /// so every other bind takes the whole stage exactly as before.
+    mesh_bind: Option<crate::mesh_bind::Stage>,
     /// Per-list local dedup for emulated-mesh `bind_pipeline` & `keep_emu_mesh`
     /// (avoids unconditional `list.deferred` mutex acquisitions on repeated draws).
     emu_last_bound_pso: usize,
@@ -3387,11 +3399,34 @@ impl State {
         let _pp_sub = crate::prep_parts::Scope::plain(crate::prep_parts::Part::SubBindStage);
         let l = &list.list;
         let t = stage.translated();
+        // `VICTORY_MESH_BIND` (default OFF): the emulated mesh's compute pass
+        // binds only what its stage lists (`crate::mesh_bind`); outside that
+        // pass `narrow` is `None` and this is the whole stage, as before.
+        let narrow = self.mesh_bind;
+        // What the whole stage would bind: the root constants parameter, every
+        // table entry, every root CBV/SRV/UAV. The host's own views are part of
+        // the stage's lists and always bound, so they count in both numbers
+        // (only counted when a stage is set: nothing to count otherwise).
+        let full = if narrow.is_some() {
+            u64::from(stage.user_data.is_some())
+                + t.tables.entries() as u64
+                + stage.root_cbvs.len() as u64
+                + stage.root_srvs.len() as u64
+                + stage.root_uavs.len() as u64
+        } else {
+            0
+        };
+        let mut skipped = 0u64;
         STORES.set(t.stores);
         if t.stores && crate::picked::on() && crate::picked::picks(&stage.shader, &t.picks) {
             crate::picked::runs_in(list);
         }
-        let made = self.tables(list, &t.tables, src_compute);
+        let made = if narrow.is_none_or(crate::mesh_bind::tables) {
+            self.tables(list, &t.tables, src_compute)
+        } else {
+            skipped += t.tables.entries() as u64;
+            Few::default()
+        };
         STORES.set(true);
         if made.iter().any(|m| m.1 == u32::MAX) {
             once!("a draw whose descriptor table found no free slots is dropped");
@@ -3500,7 +3535,7 @@ impl State {
             }
         }
         for (views, srv) in [(&stage.root_cbvs, false), (&stage.root_srvs, true)] {
-            for &(slot, param) in views {
+            for (index, &(slot, param)) in views.iter().enumerate() {
                 if srv && slot == victory_shader::emit::SLOT_MEMORY {
                     // Ours: the directory of title memory by address.
                     if let Some(m) = &memory {
@@ -3571,6 +3606,17 @@ impl State {
                         None => once!("a shader picks buffers from a view heap that is not set"),
                     }
                     continue;
+                }
+                if let Some(st) = narrow {
+                    let take = if srv {
+                        crate::mesh_bind::srvs(st, index)
+                    } else {
+                        crate::mesh_bind::cbvs(st)
+                    };
+                    if !take {
+                        skipped += 1;
+                        continue;
+                    }
                 }
                 let tabled = srv && crate::pipeline::host::bounded_root_srvs();
                 let Some(&Root::View(address)) = self.roots_ref(src_compute).get(usize::from(slot))
@@ -3758,6 +3804,12 @@ impl State {
                 }
                 continue;
             }
+            if let Some(st) = narrow
+                && !crate::mesh_bind::uavs(st)
+            {
+                skipped += 1;
+                continue;
+            }
             let address = match self.roots_ref(src_compute).get(usize::from(slot)) {
                 Some(&Root::View(address)) => Some(address),
                 _ => {
@@ -3769,7 +3821,31 @@ impl State {
                 return false;
             }
         }
+        if narrow.is_some() {
+            crate::mesh_bind::note(full.saturating_sub(skipped), skipped);
+        }
         true
+    }
+
+    /// [`Self::bind_stage`] for the emulated mesh's compute pass: with
+    /// `VICTORY_MESH_BIND` set, only what its stage lists is bound
+    /// (`crate::mesh_bind`); unset, exactly `bind_stage`.
+    fn bind_mesh_cs(
+        &mut self,
+        list: &HostList,
+        stage: &Stage,
+        target: &mut BindTarget<'_>,
+    ) -> bool {
+        let narrow = crate::mesh_bind::stage();
+        if narrow.is_none() {
+            return self.bind_stage(list, stage, false, target);
+        }
+        let saved = self.mesh_bind;
+        self.mesh_bind = narrow;
+        let bound = self.bind_stage(list, stage, false, target);
+        self.mesh_bind = saved;
+        crate::mesh_bind::tick();
+        bound
     }
 
     /// Binds a root UAV: a raw unordered access view of the title buffer's
@@ -6221,6 +6297,7 @@ impl State {
             return false;
         }
         if mesh_test() == 1 || !mesh_kept(self.pipeline) {
+            crate::mesh_bind::early("skipped by VICTORY_MESH_TEST");
             return false;
         }
         if x == 0 {
@@ -6242,11 +6319,13 @@ impl State {
         #[cfg(feature = "diagnostics")]
         self.record_emu_census(emu, false);
         let Some(bufs) = crate::host::host().and_then(|h| h.mesh_emu_buffers()) else {
+            crate::mesh_bind::early("no scratch buffers");
             return false;
         };
         let capacity = emu.capacity(bufs.out_size);
         if capacity == 0 {
             once!(emu.group_stride_bytes, "emulated mesh group stride exceeds scratch capacity");
+            crate::mesh_bind::early("group stride past the scratch");
             return false;
         }
         // V3 (`VICTORY_DISPATCH_CHECK=1`, default off): the group count of this
@@ -6328,10 +6407,9 @@ impl State {
                     self.host_pipeline = cs_pso_raw;
                 }
             }
-            if !self.bind_stage(
+            if !self.bind_mesh_cs(
                 list,
                 &emu.cs_stage,
-                false,
                 &mut BindTarget::Immediate { dst_compute: true },
             ) {
                 self.emu_bank_cursor -= slot_bytes;
@@ -6524,10 +6602,9 @@ impl State {
                     self.host_pipeline = cs_pso_raw;
                 }
             }
-            if !self.bind_stage(
+            if !self.bind_mesh_cs(
                 list,
                 &emu.cs_stage,
-                false,
                 &mut BindTarget::Immediate { dst_compute: true },
             ) {
                 return false;
@@ -8141,7 +8218,11 @@ impl State {
                 let deferred_cs = if multi_ei {
                     let cs_b_start = self.emu_cs_flat_binds.len() as u32;
                     let cs_c_start = self.emu_cs_flat_consts.len();
-                    if !self.bind_stage(list, &emu.cs_stage, false, &mut BindTarget::CaptureCsArena) {
+                    if !self.bind_mesh_cs(
+                        list,
+                        &emu.cs_stage,
+                        &mut BindTarget::CaptureCsArena,
+                    ) {
                         self.emu_cs_flat_binds.truncate(cs_b_start as usize);
                         self.emu_cs_flat_consts.truncate(cs_c_start);
                         return false;
@@ -8173,7 +8254,11 @@ impl State {
                             self.host_pipeline = cs_pso_raw;
                         }
                     }
-                    if !self.bind_stage(list, &emu.cs_stage, false, &mut BindTarget::Immediate { dst_compute: true }) {
+                    if !self.bind_mesh_cs(
+                        list,
+                        &emu.cs_stage,
+                        &mut BindTarget::Immediate { dst_compute: true },
+                    ) {
                         return false;
                     }
                     None
@@ -8563,10 +8648,9 @@ impl State {
                             self.host_pipeline = cs_pso_raw;
                         }
                     }
-                    if !self.bind_stage(
+                    if !self.bind_mesh_cs(
                         list,
                         &emu.cs_stage,
-                        false,
                         &mut BindTarget::Immediate { dst_compute: true },
                     ) {
                         return false;
@@ -8737,10 +8821,9 @@ impl State {
                         self.host_pipeline = cs_pso_raw;
                     }
                 }
-                if !self.bind_stage(
+                if !self.bind_mesh_cs(
                     list,
                     &emu.cs_stage,
-                    false,
                     &mut BindTarget::Immediate { dst_compute: true },
                 ) {
                     return false;
@@ -8898,10 +8981,9 @@ impl State {
             self.host_roots[1] = cs_root_raw;
             self.state_cache.invalidate_roots(true);
             self.host_pipeline = cs_pso_raw;
-            if !self.bind_stage(
+            if !self.bind_mesh_cs(
                 list,
                 &emu.cs_stage,
-                false,
                 &mut BindTarget::Immediate { dst_compute: true },
             ) {
                 return false;
