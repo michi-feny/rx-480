@@ -914,6 +914,92 @@ pub(crate) fn n22_bound() -> bool {
     *ON.get_or_init(|| n22_says_on("VICTORY_N22_BOUND"))
 }
 
+/// N19/N20: whether `value` is one of the four words that switch one on
+/// (`1`, `on`, `true`, `yes`). Spaces and quotes around it are ignored: the
+/// launcher's ExtraEnv field is free text, and `VICTORY_X="1"` must not be a
+/// silent "off" (Lauf 133628/150327, Nachtrag N20).
+fn value_words_on(value: &OsStr) -> bool {
+    let text = value.to_string_lossy();
+    let text = text.trim().trim_matches(|c: char| c == '"' || c == '\'' || c.is_whitespace());
+    ["1", "on", "true", "yes"]
+        .iter()
+        .any(|on| text.eq_ignore_ascii_case(on))
+}
+
+/// N19/N20: a switch that is on only for `1`, `on`, `true` or `yes`; every
+/// other value leaves it off (v0.3.3's [`on`] is on for any value but `0`,
+/// which is too much for a counter that has to stay out of the way).
+#[allow(dead_code)]
+pub(crate) fn flag_on(name: &str) -> bool {
+    std::env::var_os(name).is_some_and(|value| value_words_on(&value))
+}
+
+/// As [`flag_on`], but a name typed with a stray space or quote still counts
+/// (`" VICTORY_SWITCH_REPORT "`, `"VICTORY_SWITCH_REPORT"`). The ExtraEnv field
+/// is free text; a slip there used to switch a counter off without a word.
+#[allow(dead_code)]
+pub(crate) fn flag_on_loose(name: &str) -> bool {
+    if flag_on(name) {
+        return true;
+    }
+    std::env::vars_os().any(|(key, value)| {
+        let key = key.to_string_lossy();
+        let key = key.trim().trim_matches(|c: char| c == '"' || c == '\'' || c.is_whitespace());
+        key.eq_ignore_ascii_case(name) && value_words_on(&value)
+    })
+}
+
+/// N20: every switch this process carries as `NAME=value@origin`, and how many
+/// there are. `LIVE_KEYS` is read here, not copied: for an `@<key>=0|1` line
+/// of `skip.txt` the value `resolve_live` uses is reported, not the one the
+/// environment holds (`@skip`), because that is the one in force.
+#[allow(dead_code)]
+pub(crate) fn set_switch_report() -> (usize, String) {
+    #[cfg(windows)]
+    let live: Vec<(String, String)> = {
+        let mut live: Vec<(String, String)> = LIVE_KEYS
+            .iter()
+            .filter_map(|&(key, flag)| {
+                let on = live_override(flag)?;
+                let name = flag.env_name().map_or_else(|| format!("@{key}"), str::to_owned);
+                Some((name, format!("{}@skip", u8::from(on))))
+            })
+            .collect();
+        for (key, at) in [
+            ("fps_wave", LIVE_FPS_WAVE.load(Relaxed)),
+            ("fps_wave_cpu", LIVE_FPS_WAVE_CPU.load(Relaxed)),
+            ("fps_wave_gpu", LIVE_FPS_WAVE_GPU.load(Relaxed)),
+            ("fps_wave_host", LIVE_FPS_WAVE_HOST.load(Relaxed)),
+        ] {
+            if at != 0 {
+                live.push((format!("@{key}"), format!("{}@skip", u8::from(at == 2))));
+            }
+        }
+        live
+    };
+    #[cfg(not(windows))]
+    let live: Vec<(String, String)> = Vec::new();
+    let mut entries: Vec<(String, String)> = Vec::new();
+    for (name, value) in std::env::vars_os() {
+        let name = name.to_string_lossy().into_owned();
+        // A live `skip.txt` value wins over the environment, so the variable
+        // is named once, with the value that counts.
+        if !name.starts_with("VICTORY_") || live.iter().any(|(live, _)| live == &name) {
+            continue;
+        }
+        let value = value.to_string_lossy().replace(' ', "_");
+        entries.push((name, format!("{value}@env")));
+    }
+    entries.extend(live);
+    entries.sort();
+    let list = entries
+        .iter()
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    (entries.len(), list)
+}
+
 #[cfg(test)]
 mod tests {
     use super::value_is_on;
@@ -1022,5 +1108,57 @@ mod tests {
         assert!(!live_or(LiveFlag::WatchWords, false));
         assert!(!live_or(LiveFlag::LockfreePools, false));
         assert!(!live_or(LiveFlag::PsoFastWait, false));
+    }
+}
+
+/// Tests of the three N-switches of this file: `flag_on` and the report
+/// (`n19_bary`, `n20_schalter`).
+#[cfg(test)]
+mod sammel_tests {
+    use super::{flag_on, set_switch_report};
+
+    /// N19/N20: only `1`, `on`, `true` and `yes` switch one on.
+    #[test]
+    fn a_switch_takes_four_words() {
+        for value in ["1", "on", "TRUE", " yes ", "\"1\"", " 'on' "] {
+            // SAFETY: a name no other test reads.
+            unsafe { std::env::set_var("VICTORY_N20_WORD_TEST", value) };
+            assert!(flag_on("VICTORY_N20_WORD_TEST"), "{value}");
+        }
+        for value in ["0", "off", "nein", "", "2"] {
+            // SAFETY: a name no other test reads.
+            unsafe { std::env::set_var("VICTORY_N20_WORD_TEST", value) };
+            assert!(!flag_on("VICTORY_N20_WORD_TEST"), "{value}");
+        }
+        // SAFETY: as above, and the name is gone again.
+        unsafe { std::env::remove_var("VICTORY_N20_WORD_TEST") };
+        assert!(!flag_on("VICTORY_N20_WORD_TEST"));
+    }
+
+    /// N20: a name typed with a stray space still switches the counter on
+    /// (the reason the SCHALTER line was missing in Laeufen 133628/150327).
+    #[test]
+    fn a_name_with_a_stray_space_still_counts() {
+        use super::{flag_on, flag_on_loose};
+        // SAFETY: a name no other test reads.
+        unsafe { std::env::set_var("VICTORY_N20_LOOSE_TEST ", "1") };
+        assert!(!flag_on("VICTORY_N20_LOOSE_TEST"));
+        assert!(flag_on_loose("VICTORY_N20_LOOSE_TEST"));
+        // SAFETY: as above, and the name is gone again.
+        unsafe { std::env::remove_var("VICTORY_N20_LOOSE_TEST ") };
+        assert!(!flag_on_loose("VICTORY_N20_LOOSE_TEST"));
+    }
+
+    /// N20: a switch the process carries is reported with value and origin.
+    #[test]
+    fn the_switch_report_names_what_is_set() {
+        // SAFETY: a name no other test reads.
+        unsafe { std::env::set_var("VICTORY_N20_REPORT_TEST", "1") };
+        let (count, list) = set_switch_report();
+        assert!(count > 0);
+        assert!(list.contains("VICTORY_N20_REPORT_TEST=1@env"), "{list}");
+        // SAFETY: as above, and the name is gone again.
+        unsafe { std::env::remove_var("VICTORY_N20_REPORT_TEST") };
+        assert!(!set_switch_report().1.contains("VICTORY_N20_REPORT_TEST"));
     }
 }

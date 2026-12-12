@@ -7523,6 +7523,8 @@ impl State {
     /// A draw with the pipeline `p` was recorded (as [`State::buffers_written`]
     /// if its shaders can store to buffers).
     fn drew(&mut self, list: &HostList, p: Option<&HostPipeline>) {
+        // N19: ein Draw dieses Pipelines wurde gezeichnet (Vorgabe AUS).
+        crate::n19_bary::drawn(self.pipeline as This);
         list.mark_gpu_work();
         if p.is_none_or(|p| {
             p.stages.iter().any(|stage| stage.translated().stores)

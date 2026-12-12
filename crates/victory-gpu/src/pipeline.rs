@@ -522,6 +522,8 @@ static REAL_DROPS: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
 /// or `fallback` + shader hashes when a host PSO exists).
 #[cfg(windows)]
 pub(crate) fn note_real_drop(this: This, fallback: &'static str) {
+    // N19: ein Draw dieses Pipelines ist ausgefallen (Vorgabe AUS).
+    crate::n19_bary::dropped(this);
     let why = if this.is_null() {
         "no pipeline set".to_owned()
     } else {
@@ -534,6 +536,19 @@ pub(crate) fn note_real_drop(this: This, fallback: &'static str) {
     if entries.len() < 256 || entries.contains_key(&why) {
         *entries.entry(why).or_default() += 1;
     }
+}
+
+/// N19: whether this title pipeline's pixel stage names `SV_Barycentrics`
+/// (`None`: no pipeline set, or no pixel stage). A container scan, so
+/// `crate::n19_bary` asks it once per pipeline.
+#[cfg(windows)]
+pub(crate) fn bary_needs(this: This) -> Option<bool> {
+    if this.is_null() {
+        return None;
+    }
+    let pixel = pipeline(this).shaders.iter().find(|s| s.stage == "pixel")?;
+    let container = pixel.container();
+    Some(container.windows(15).any(|w| w.eq_ignore_ascii_case(b"SV_Barycentrics")))
 }
 
 /// Drains accumulated genuine drop reasons, sorted most-frequent first.

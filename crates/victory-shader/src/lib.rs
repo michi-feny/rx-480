@@ -18,6 +18,8 @@ pub mod native;
 pub mod resource;
 pub mod spill;
 pub mod structure;
+// N8-v2: a count per program kind of what `emit::translate` is asked for.
+pub mod n8b_zaehler;
 
 /// The version of what the translator makes, part of the key of every
 /// cached translation (`victory-gpu`'s `shader_cache`): **bump it with any

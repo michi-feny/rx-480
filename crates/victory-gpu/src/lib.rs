@@ -108,6 +108,12 @@ mod n22_grenzen;
 pub mod root;
 #[cfg(windows)]
 mod safecopy;
+// SAMMEL (N19): Barycentrics-Bedarf zaehlen.
+#[cfg(windows)]
+mod n19_bary;
+// SAMMEL (N20): die gesetzten VICTORY_*-Schalter melden.
+#[cfg(windows)]
+mod n20_schalter;
 #[cfg(windows)]
 mod sampler;
 #[cfg(windows)]

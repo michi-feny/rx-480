@@ -1451,6 +1451,8 @@ fn conservative_raster_tier(device: &ID3D12Device) -> i32 {
 
 fn create() -> windows::core::Result<Host> {
     crate::switch::log_startup_defaults();
+    // N20: die Schalter, die dieser Prozess wirklich sieht (Vorgabe AUS).
+    crate::n20_schalter::report();
     // SAFETY: plain D3D12 object creation with valid descriptions.
     unsafe {
         // The debug layer only in builds with diagnostics.
@@ -14543,6 +14545,8 @@ impl Host {
         overlay: Option<(&ID3D12Resource, u32)>,
         frame: u64,
     ) -> Option<bool> {
+        // N19: die BARY-Zeile des abgelaufenen Frames (Vorgabe AUS).
+        crate::n19_bary::tick();
         self.present_planes_inner(texture, state, overlay, frame, true)
     }
 

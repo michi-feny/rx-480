@@ -647,6 +647,13 @@ pub struct UserData {
 /// a program: with that on for every program, 69 compute programs that
 /// already translated came out changed (`CS_RaytracingResolve`, ...).
 pub fn translate(container: &[u8]) -> Result<HostShader, ShaderError> {
+    let result = translate_retried(container);
+    // N8-v2: angefragt / uebersetzt / abgelehnt je Programmart, Vorgabe AUS.
+    crate::n8b_zaehler::done(container, result.as_ref().ok().map(|s| s.stage));
+    result
+}
+
+fn translate_retried(container: &[u8]) -> Result<HostShader, ShaderError> {
     match translate_plain(container) {
         Err(ShaderError::Unsupported { what, .. }) if what == lower::FIRST_HALF => {
             lower::with_first_half_pairs(|| translate_plain(container))
