@@ -209,6 +209,7 @@ mod hang_guard;
 pub mod title_tune;
 #[cfg(windows)]
 mod texture;
+mod texorder;
 pub mod timeline;
 #[cfg(windows)]
 pub mod titlewrite;

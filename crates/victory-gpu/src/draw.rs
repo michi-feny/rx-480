@@ -4272,6 +4272,8 @@ impl State {
         }
         let baking = crate::texture::BAKING.get();
         let (mut due, census) = host.texture_slots_due(frame, if baking { 1 << 16 } else { 4096 });
+        // `texture_order`: one counter line every 10 s, with every switch off.
+        crate::texorder::tick(frame, census[0]);
         // (Those that are due later after all that are due.)
         let on_time = due.len();
         if baking {
@@ -4416,7 +4418,8 @@ impl State {
             // was shown four frames late, over and over.
             let mut again_in = RECHECK_FRAMES[0];
             if let Some((at, len, print, looks, uploaded)) = host.texture_slot_checked(index) {
-                if crate::texture::fingerprint(at, len) == print {
+                let now_print = crate::texture::fingerprint(at, len);
+                if now_print == print {
                     HEAP_TEXTURES_RECHECKED[0].fetch_add(1, Ordering::Relaxed);
                     match RECHECK_FRAMES.get(usize::from(looks) + 1) {
                         Some(wait) => {
@@ -4429,6 +4432,20 @@ impl State {
                 if recheck_soon() {
                     again_in = 1;
                 }
+                // `texture_order` (switches default OFF): name the textures
+                // uploaded again over a changed fingerprint, and warn before
+                // the upload rather than after it (`VICTORY_TEX_SLOT_SOON`).
+                let format = heap
+                    .handle(index)
+                    .and_then(crate::descriptor::view)
+                    .map_or(0, |view| match view {
+                        View::Placed(false, _, desc) => desc[4],
+                        _ => 0,
+                    });
+                // The queue kept its write count over the look, so the change
+                // was announced by nothing (generation_old == generation_new).
+                crate::texorder::note_slot_soon(index, format, len, frame, print, now_print, 0, 0, looks, uploaded);
+                crate::texorder::note_reupload(index, format, len, frame, print, now_print, 0, 0, looks, uploaded);
                 let n = HEAP_TEXTURES_RECHECKED[1].fetch_add(1, Ordering::Relaxed);
                 if n < 200 || n.is_multiple_of(1000) {
                     // Whether its pages are the title's at other addresses
@@ -4803,6 +4820,21 @@ impl State {
         let mut seen_resources: Vec<usize> = Vec::with_capacity(par::CHUNK);
 
         let note_recheck_changed = |index: u32, at: u64, len: u64, looks: u8, uploaded: u64| {
+            // `texture_order` (switches default OFF): the old fingerprint is
+            // still in the queue at this point (the slot is let go after
+            // this call); the new one costs one 48 KiB look, only for a slot
+            // already found changed.
+            let print = host.texture_slot_checked(index).map_or(0, |checked| checked.2);
+            let now_print = crate::texture::fingerprint(at, len);
+            let format = heap
+                .handle(index)
+                .and_then(crate::descriptor::view)
+                .map_or(0, |view| match view {
+                    View::Placed(false, _, desc) => desc[4],
+                    _ => 0,
+                });
+            crate::texorder::note_slot_soon(index, format, len, frame, print, now_print, 0, 0, looks, uploaded);
+            crate::texorder::note_reupload(index, format, len, frame, print, now_print, 0, 0, looks, uploaded);
             let n = HEAP_TEXTURES_RECHECKED[1].fetch_add(1, Ordering::Relaxed);
             if n < 200 || n.is_multiple_of(1000) {
                 let elsewhere = crate::inplace::shown_elsewhere(at as usize & !0xffff, (at + len) as usize);
@@ -6816,6 +6848,17 @@ impl State {
             {
                 once!(slot, n, "fresh descriptor table exceeds the available span");
                 continue;
+            }
+            // `texture_order` (`VICTORY_TABKEY_NEAR`, default OFF): how near
+            // the key's span lies to the entries the shadow run copies
+            // (all of them when the group names none). Counted only.
+            {
+                let copied = if group.indexed.is_empty() {
+                    u64::from(n)
+                } else {
+                    group.by_descriptor.iter().filter(|(k, _)| *k < n).count() as u64
+                };
+                crate::texorder::note_tabkey_span(u64::from(n), copied);
             }
             let heap_ptr = std::ptr::from_ref(heap) as usize;
             let cbv_epoch = if group.has_cbv {
