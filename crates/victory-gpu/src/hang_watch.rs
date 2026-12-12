@@ -56,6 +56,13 @@ pub(crate) fn on() -> bool {
     limit() > 0
 }
 
+/// Die Art als Zahl, wie [`kommando`] sie ablegt (0 Draw, 1 Dispatch, 2
+/// DispatchMesh, 3 ExecuteIndirect).
+pub(crate) const DRAW_KIND: u64 = 0;
+pub(crate) const DISPATCH_KIND: u64 = 1;
+pub(crate) const DISPATCH_MESH_KIND: u64 = 2;
+pub(crate) const EXECUTE_INDIRECT_KIND: u64 = 3;
+
 /// Die Art des Kommandos, wie sie in der Zeile steht.
 pub(crate) const DRAW: &str = "Draw";
 pub(crate) const DISPATCH: &str = "Dispatch";

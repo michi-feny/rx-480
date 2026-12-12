@@ -5415,7 +5415,20 @@ impl State {
             .then(|| p.stages.first().and_then(|s| s.translated().threads))
             .flatten();
         let threads = [x, y, z];
-        let [x, y, z] = size.map_or(threads, |size| dispatch_groups(threads, size));
+        let [x, y, z] = size.map_or(threads, |size| dispatch_groups(threads, size));        // N4c: die Grenzen des Laufs fuer eine Dispatch (`VICTORY_DISPATCH_CAP` ->
+        // `zaun`, `VICTORY_WUCHT_LOG`/`_CLAMP` -> `wucht`), je eigener Schalter,
+        // Vorgabe AUS. Aus: dieselben drei Zahlen, nichts gemessen, nichts gekuerzt.
+        let [x, y, z] = dispatch_limits(self.pipeline, per_group_of(size), [x, y, z]);
+        // N4c: `VICTORY_HANG_WATCH` (aus): der Ring haelt diese Dispatch, damit ein
+        // Haenger an der naechsten Fence sie benennen kann. Aus: ein Cache-Blick.
+        if crate::hang_watch::on() {
+            crate::hang_watch::gruppen(u64::from(x) * u64::from(y) * u64::from(z));
+            crate::hang_watch::kommando(
+                crate::hang_watch::DISPATCH_KIND,
+                &format!("{:#x}", self.pipeline),
+            );
+        }
+
         if !self.bind_grid(list, p, true, Some([x, y, z])) {
             DROPPED.fetch_add(1, Ordering::Relaxed);
             crate::pipeline::note_real_drop(self.pipeline as This, "dispatch bind failed");
@@ -8920,7 +8933,51 @@ fn thread_dimensions() -> bool {
 /// The groups of `size` threads that hold `threads`.
 fn dispatch_groups(threads: [u32; 3], size: [u32; 3]) -> [u32; 3] {
     std::array::from_fn(|i| threads[i].div_ceil(size[i]))
+}/// N4c: die Threads einer Gruppe einer Dispatch (`1`, wenn die Threadgroesse der
+/// Pipeline nicht bekannt ist).
+fn per_group_of(size: Option<[u32; 3]>) -> u32 {
+    size.map_or(1, |s| {
+        s[0].max(1)
+            .saturating_mul(s[1].max(1))
+            .saturating_mul(s[2].max(1))
+    })
 }
+
+/// N4c: die Gruppenzahlen einer Dispatch nach `wucht` und `zaun` (je eigener
+/// `VICTORY_*`-Schalter, Vorgabe AUS). Aus: die Zahlen wie sie kamen, ein
+/// `OnceLock`-Blick, keine Allokation.
+fn dispatch_limits(pipeline: usize, per_group: u32, groups: [u32; 3]) -> [u32; 3] {
+    if !crate::zaun::on() && !crate::wucht::on() {
+        return groups;
+    }
+    let label = format!("{pipeline:#x}");
+    let groups = crate::wucht::dispatch(&label, groups, per_group, "direkt");
+    crate::zaun::dispatch(&label, groups, per_group, "direkt")
+}
+
+/// N4c: wie [`dispatch_limits`] fuer die Instanzzahl eines Draws; `vertices`
+/// begrenzt, was der Draw anfasst (bei einem indizierten Draw seine Indexzahl).
+fn draw_instances(pipeline: usize, vertices: u32, instances: u32) -> u32 {
+    if !crate::zaun::on() && !crate::wucht::on() {
+        return instances;
+    }
+    let label = format!("{pipeline:#x}");
+    let instances = crate::wucht::draw(&label, vertices, instances, "direkt");
+    crate::zaun::draw(&label, vertices, instances, "direkt")
+}
+
+/// N4c: wie [`dispatch_limits`] fuer eine Mesh-Dispatch (`work_clamp`s
+/// Gruppendeckel und `zaun`s Threaddeckel).
+fn mesh_limits(pipeline: usize, groups: u32) -> u32 {
+    if !crate::work_clamp::on() && !crate::zaun::on() {
+        return groups;
+    }
+    let label = format!("{pipeline:#x}");
+    let groups = crate::work_clamp::mesh_groups(&label, groups);
+    crate::zaun::mesh_groups(&label, groups)
+}
+
+
 
 /// Bytes needed for [`victory_shader::emit::SLOT_WAVE_SCRATCH`] for a dispatch of `grid`
 /// groups, capped at 256 MiB (`None` on overflow or exceeding the cap).
