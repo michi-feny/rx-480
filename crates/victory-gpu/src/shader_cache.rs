@@ -365,6 +365,10 @@ fn build() -> [u8; 32] {
             "VICTORY_MESH_OUTPUT_STRICT",
             "VICTORY_BVH_FENCES",
             "VICTORY_BVH_BOUNDS",
+            // Whether the pipeline state validation part is written at all
+            // (`VICTORY_PSV0=0` leaves it out): a run without it must not be
+            // served containers that have it.
+            "VICTORY_PSV0",
         ] {
             bytes.extend_from_slice(name.as_bytes());
             bytes.push(b'=');

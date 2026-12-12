@@ -52,6 +52,106 @@ pub(crate) const BAKE_PIXEL_SHADERS: [&str; 12] = [
     "2a0d503ba0532798",
 ];
 
+/// The console's ray activation shader (`CS_ScreenProbes_ActivateRays`).
+const RAY_ACTIVATION: &[u8] = b"CS_ScreenProbes_ActivateRays";
+/// The console's ray-tracing resolve shader (`CS_RaytracingResolve`).
+const RAY_RESOLVE: &[u8] = b"CS_RaytracingResolve";
+
+/// Whether `container` names `name` anywhere in its bytes. The console
+/// program's own name is carried in the translated container.
+fn names(container: &[u8], name: &[u8]) -> bool {
+    container.windows(name.len()).any(|w| w == name)
+}
+
+/// Why a compute pipeline of one of the two ray-tracing paths is left out,
+/// with the switches as arguments so a test can drive them.
+fn ray_path_left_out(
+    stage: &str,
+    container: &[u8],
+    skip_activation: bool,
+    skip_resolve: bool,
+) -> Option<&'static str> {
+    if stage != "compute" {
+        return None;
+    }
+    if skip_activation && names(container, RAY_ACTIVATION) {
+        return Some("ray activation without a structure builder, left out");
+    }
+    if skip_resolve && names(container, RAY_RESOLVE) {
+        return Some("ray-tracing resolve without a structure builder, left out");
+    }
+    None
+}
+
+/// The two switches of task G, read once.
+///
+/// `VICTORY_ACTIVATE_RAYS=1` and `VICTORY_RT_RESOLVE=1` leave the ray-tracing
+/// stages out. This card (RDNA1) has no ray tracing, and the structure builder
+/// those stages feed is off unless `VICTORY_BVH_BUILDER=1`
+/// ([`super::builder_runs`]); the stages then shade no hits while they are
+/// translated and compiled, and a compile of that class is measured in minutes
+/// on this card (see [`bad_keys`]). Default off: without the switches every
+/// pipeline is made exactly as before. With the builder on they never apply,
+/// because its stages run all or none.
+fn ray_switches() -> (bool, bool) {
+    static ON: OnceLock<(bool, bool)> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let builder = std::env::var_os("VICTORY_BVH_BUILDER").is_some_and(|v| v == "1");
+        if builder {
+            return (false, false);
+        }
+        let on = |name: &str| std::env::var_os(name).is_some_and(|v| v == "1");
+        (
+            on("VICTORY_ACTIVATE_RAYS"),
+            on("VICTORY_RT_RESOLVE"),
+        )
+    })
+}
+
+/// Why this pipeline is not made, if one of task G's switches says so.
+fn left_out(shaders: &[Arc<Shader>]) -> Option<&'static str> {
+    let (skip_activation, skip_resolve) = ray_switches();
+    if !skip_activation && !skip_resolve {
+        return None;
+    }
+    shaders
+        .iter()
+        .find_map(|s| ray_path_left_out(&s.stage, &s.container, skip_activation, skip_resolve))
+}
+
+/// `rest: <switch>=<n>` once per 10 s: how many pipelines a switch kept us
+/// from making. Only called for a pipeline that was left out.
+fn note_left_out(why: &'static str) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static ACTIVATION: AtomicU64 = AtomicU64::new(0);
+    static RESOLVE: AtomicU64 = AtomicU64::new(0);
+    static LAST_MS: AtomicU64 = AtomicU64::new(0);
+    let activation = why.starts_with("ray activation");
+    let n = if activation {
+        ACTIVATION.fetch_add(1, Ordering::Relaxed) + 1
+    } else {
+        RESOLVE.fetch_add(1, Ordering::Relaxed) + 1
+    };
+    // Only what a switch actually left out is reported, and at most one line
+    // per switch per 10 s.
+    let now = crate::host::now_ms();
+    let last = LAST_MS.load(Ordering::Relaxed);
+    if last != 0 && now.saturating_sub(last) < 10_000 {
+        return;
+    }
+    if LAST_MS
+        .compare_exchange(last, now.max(1), Ordering::Relaxed, Ordering::Relaxed)
+        .is_err()
+    {
+        return;
+    }
+    if activation {
+        tracing::info!("rest: activate_rays={}", n);
+    } else {
+        tracing::info!("rest: rt_resolve={}", n);
+    }
+}
+
 /// What a host pipeline is made from, and the host pipeline once made.
 pub(crate) struct Pending {
     shaders: Vec<Arc<Shader>>,
@@ -70,6 +170,9 @@ pub(crate) struct Pending {
     used: AtomicBool,
     /// A pass over the screen ([`GraphicsState::screen_pass`]).
     screen: bool,
+    /// Why this pipeline is intentionally not made (task G: a ray-tracing
+    /// stage whose structure builder is off). `None`: it is made as before.
+    left_out: Option<&'static str>,
     /// One of the title's culling programs ([`Pending::culls`]).
     culls: OnceLock<bool>,
 }
@@ -88,8 +191,10 @@ impl Pending {
             key.update(s.hash.as_bytes());
         }
         key.update(graphics.as_ref().map(|g| g.describe()).unwrap_or_default().as_bytes());
+        let left_out = left_out(&shaders);
         Pending {
             screen: graphics.as_ref().is_some_and(|g| g.screen_pass()),
+            left_out,
             shaders,
             graphics,
             queue_state: AtomicU8::new(NOT_QUEUED),
@@ -826,6 +931,10 @@ fn wanted_done(p: &Pending) {
 /// The host pipeline if it is made (or is made within the frame's budget);
 /// queues it on first use.
 pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
+    if let Some(why) = p.left_out {
+        note_left_out(why);
+        return None;
+    }
     // A still-pending pipeline was requested by the title too. Prewarm it
     // on the next launch, even if this run never got to use it.
     if !p.used.load(Ordering::Relaxed) && !p.used.swap(true, Ordering::Relaxed) {
@@ -841,6 +950,10 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
 /// Makes `p` on this thread if it is not made yet (waiting for a worker
 /// that is making it); whether it has a host pipeline.
 pub(crate) fn now(p: &Arc<Pending>) -> bool {
+    if let Some(why) = p.left_out {
+        note_left_out(why);
+        return false;
+    }
     p.make();
     p.made.get().is_some_and(|made| made.is_some())
 }
@@ -996,6 +1109,9 @@ fn boot_wait_created() -> bool {
 pub(crate) fn early(p: &Arc<Pending>) {
     TITLE_CREATED_AT.store(crate::host::now_ms(), Ordering::Relaxed);
     let c = super::prep::controller();
+    if p.left_out.is_some() {
+        return;
+    }
     if p.made.get().is_none()
         && !p.shaders.is_empty()
         && !c.dxcache_capped()
@@ -1275,6 +1391,9 @@ static AVAILABLE: Condvar = Condvar::new();
 /// Start or promote work for a draw without waiting behind the entire early
 /// list. Queue changes and worker claims happen under the same lock.
 fn start(p: &Arc<Pending>, priority: u8) {
+    if p.left_out.is_some() {
+        return;
+    }
     if priority == REQUESTED {
         // Also when a background worker is already making it: a draw waits.
         note_wanted(p);
@@ -1427,7 +1546,6 @@ fn spawn_worker(screens_only: bool) -> bool {
             }
             let mut boosted = false;
             loop {
-                let (p, urgent) = next(screens_only);
                 // Build budget (`VICTORY_BUILD_BUDGET_MS`, off by default): a
                 // frame whose build time is spent takes nothing more from the
                 // queue until the next frame begins (see `crate::build_budget`).
@@ -1436,7 +1554,7 @@ fn spawn_worker(screens_only: bool) -> bool {
                     crate::build_budget::wait_for_next_frame(frame);
                     continue;
                 }
-                let p = next(screens_only);
+                let (p, urgent) = next(screens_only);
                 // While explicitly waiting on the boot/resume progress screen, boost
                 // non-screen workers so precompile finishes ASAP; drop back to LOWEST
                 // once gameplay is running or skipped to background.
@@ -1543,6 +1661,30 @@ fn drained() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_two_ray_switches_leave_only_their_own_stage_out() {
+        let activation = b"\0\0CS_ScreenProbes_ActivateRays\0".to_vec();
+        let resolve = b"\0\0CS_RaytracingResolve\0".to_vec();
+        let other = b"\0\0CS_SomeOtherPass\0".to_vec();
+
+        // Without the switches nothing is left out.
+        assert_eq!(ray_path_left_out("compute", &activation, false, false), None);
+        assert_eq!(ray_path_left_out("compute", &resolve, false, false), None);
+
+        // Each switch leaves out its own shader, and only that one.
+        assert!(ray_path_left_out("compute", &activation, true, false).is_some());
+        assert_eq!(ray_path_left_out("compute", &resolve, true, false), None);
+        assert_eq!(ray_path_left_out("compute", &activation, false, true), None);
+        assert!(ray_path_left_out("compute", &resolve, false, true).is_some());
+        assert_eq!(ray_path_left_out("compute", &other, true, true), None);
+
+        // A graphics stage that names the shader is not a compute pipeline.
+        assert_eq!(ray_path_left_out("pixel", &resolve, true, true), None);
+        // No switch, no left-out pending: the pipeline is made as before.
+        let p = Pending::new(Vec::new(), None);
+        assert!(p.left_out.is_none());
+    }
 
     #[test]
     fn worker_count_follows_the_processors_and_the_switch() {

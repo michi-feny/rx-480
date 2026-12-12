@@ -258,6 +258,46 @@ pub fn set_raw_views(first: u32) {
 
 #[cfg(test)]
 thread_local! {
+    /// For a test's thread alone: [`psv0_written`].
+    pub(crate) static PSV0_HERE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Whether the container carries the pipeline state validation part (`PSV0`).
+///
+/// On by default; `VICTORY_PSV0=0` leaves it out. D3D12 validates a pipeline
+/// against `PSV0` and refuses a mismatch with `E_INVALIDARG`, so a run whose
+/// pipeline creation is refused can say with one variable whether `PSV0` is
+/// what the driver objects to. Part of the translation: the shader cache keys
+/// on the switch (`shader_cache.rs`), so a run with it left out is not served
+/// containers that have it.
+pub fn psv0_written() -> bool {
+    #[cfg(test)]
+    if let Some(on) = PSV0_HERE.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| !std::env::var_os("VICTORY_PSV0").is_some_and(|v| v == "0"))
+}
+
+/// The parts a container ends with: `PSV0` (only while [`psv0_written`] holds),
+/// `HASH`, `DXIL`.
+fn tail<'a>(
+    psv0_on: bool,
+    psv0: &'a [u8],
+    hash: &'a [u8; 20],
+    dxil: &'a [u8],
+) -> Vec<(&'static [u8; 4], &'a [u8])> {
+    let mut tail: Vec<(&'static [u8; 4], &'a [u8])> = Vec::new();
+    if psv0_on {
+        tail.push((b"PSV0", psv0));
+    }
+    tail.push((b"HASH", hash));
+    tail.push((b"DXIL", dxil));
+    tail
+}
+
+#[cfg(test)]
+thread_local! {
     /// For a test's thread alone: [`constants_raw`].
     pub(crate) static CONSTANTS_RAW_HERE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
@@ -1256,7 +1296,7 @@ impl Shader {
         if self.mesh.is_some() {
             parts.push((b"PSG1", &psg1));
         }
-        parts.extend([(b"PSV0", &psv0[..]), (b"HASH", &hash), (b"DXIL", &dxil)]);
+        parts.extend(tail(psv0_written(), &psv0, &hash, &dxil));
         container::build(&parts)
     }
 
@@ -1307,5 +1347,39 @@ impl Shader {
             list.push(Some(self.m.md_node(ops)));
         }
         Some(self.m.md_node(list))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_container_has_psv0_unless_the_switch_leaves_it_out() {
+        let hash = [0u8; 20];
+        let dxil = [1u8, 2, 3];
+        let psv0 = [9u8, 8, 7];
+        let with = tail(true, &psv0, &hash, &dxil);
+        let without = tail(false, &psv0, &hash, &dxil);
+        assert_eq!(with.len(), 3, "PSV0, HASH and DXIL");
+        assert_eq!(with[0].0, b"PSV0");
+        assert_eq!(with[0].1, &psv0[..]);
+        assert_eq!(without.len(), 2, "HASH and DXIL");
+        assert!(
+            !without.iter().any(|(name, _)| **name == *b"PSV0"),
+            "VICTORY_PSV0=0 leaves the validation part out"
+        );
+        assert_eq!(without[0].0, b"HASH");
+        assert_eq!(without[1].0, b"DXIL");
+    }
+
+    #[test]
+    fn psv0_is_written_without_the_switch_and_left_out_with_it() {
+        PSV0_HERE.set(Some(true));
+        assert!(psv0_written(), "the default writes it");
+        PSV0_HERE.set(Some(false));
+        assert!(!psv0_written(), "VICTORY_PSV0=0 leaves it out");
+        PSV0_HERE.set(None);
+        assert!(psv0_written(), "unset means as before");
     }
 }
