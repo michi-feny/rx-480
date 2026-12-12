@@ -581,76 +581,89 @@ fn note_before(index: u32, was: u64, by: &'static str) {
     }
 }
 
-/// A 1x1 gray texture, in the place of one that is not there yet.
+/// The 1x1 gray `R8G8B8A8_UNORM` texture a slot shows in place of a texture
+/// that is not there yet ([`neutral_for`]), and in place of one that was
+/// never written ([`crate::tex_neutral`]).
 fn neutral() -> Option<&'static ID3D12Resource> {
     static TEXTURE: std::sync::OnceLock<Option<ID3D12Resource>> = std::sync::OnceLock::new();
-    TEXTURE
-        .get_or_init(|| {
-            let host = host()?;
-            let device = &host.device;
-            let (from, data) = host.upload_buffer(256)?;
-            // SAFETY: the buffer's mapping; plain creation and recording,
-            // waited for before what it names goes.
-            unsafe {
-                std::ptr::write_bytes(data, 0x80, 256);
-                let mut made: Option<ID3D12Resource> = None;
-                device
-                    .CreateCommittedResource(
-                        &D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
-                        D3D12_HEAP_FLAG_NONE,
-                        &D3D12_RESOURCE_DESC {
-                            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
-                            Width: 1,
-                            Height: 1,
-                            DepthOrArraySize: 1,
-                            MipLevels: 1,
-                            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
-                            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-                            ..Default::default()
-                        },
-                        D3D12_RESOURCE_STATE_COMMON,
-                        None,
-                        &mut made,
-                    )
-                    .ok()?;
-                let made = made?;
-                let queue: ID3D12CommandQueue = device
-                    .CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_COPY, ..Default::default() })
-                    .ok()?;
-                let allocator: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COPY).ok()?;
-                let list: ID3D12GraphicsCommandList =
-                    device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COPY, &allocator, None).ok()?;
-                let to = D3D12_TEXTURE_COPY_LOCATION {
-                    pResource: std::mem::transmute_copy(&made),
-                    Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
-                };
-                let footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
-                    Offset: 0,
-                    Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
-                        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
-                        Width: 1,
-                        Height: 1,
-                        Depth: 1,
-                        RowPitch: 256,
-                    },
-                };
-                let source = D3D12_TEXTURE_COPY_LOCATION {
-                    pResource: std::mem::transmute_copy(&from),
-                    Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
-                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: footprint },
-                };
-                list.CopyTextureRegion(&to, 0, 0, 0, &source, None);
-                list.Close().ok()?;
-                let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE).ok()?;
-                queue.ExecuteCommandLists(&[Some(windows::core::Interface::cast(&list).ok()?)]);
-                queue.Signal(&fence, 1).ok()?;
-                // (Without an event: this waits.)
-                fence.SetEventOnCompletion(1, windows::Win32::Foundation::HANDLE::default()).ok()?;
-                Some(made)
-            }
-        })
-        .as_ref()
+    TEXTURE.get_or_init(|| make_neutral([0x80; 4])).as_ref()
+}
+
+/// The 1x1 black (`0, 0, 0, 255`) `R8G8B8A8_UNORM` texture, the stand-in of a
+/// never written texture whose texels are data, not colour
+/// ([`crate::tex_neutral::grey`]).
+fn neutral_black() -> Option<&'static ID3D12Resource> {
+    static TEXTURE: std::sync::OnceLock<Option<ID3D12Resource>> = std::sync::OnceLock::new();
+    TEXTURE.get_or_init(|| make_neutral([0, 0, 0, 0xff])).as_ref()
+}
+
+/// The 1x1 `R8G8B8A8_UNORM` texture of [`neutral`] and [`neutral_black`]: its
+/// one texel is `pixel`.
+fn make_neutral(pixel: [u8; 4]) -> Option<ID3D12Resource> {
+    let host = host()?;
+    let device = &host.device;
+    let (from, data) = host.upload_buffer(256)?;
+    // SAFETY: the buffer's mapping; plain creation and recording,
+    // waited for before what it names goes.
+    unsafe {
+        std::ptr::write_bytes(data, 0, 256);
+        std::ptr::copy_nonoverlapping(pixel.as_ptr(), data, pixel.len());
+        let mut made: Option<ID3D12Resource> = None;
+        device
+            .CreateCommittedResource(
+                &D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
+                D3D12_HEAP_FLAG_NONE,
+                &D3D12_RESOURCE_DESC {
+                    Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                    Width: 1,
+                    Height: 1,
+                    DepthOrArraySize: 1,
+                    MipLevels: 1,
+                    Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                    ..Default::default()
+                },
+                D3D12_RESOURCE_STATE_COMMON,
+                None,
+                &mut made,
+            )
+            .ok()?;
+        let made = made?;
+        let queue: ID3D12CommandQueue = device
+            .CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_COPY, ..Default::default() })
+            .ok()?;
+        let allocator: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COPY).ok()?;
+        let list: ID3D12GraphicsCommandList =
+            device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COPY, &allocator, None).ok()?;
+        let to = D3D12_TEXTURE_COPY_LOCATION {
+            pResource: std::mem::transmute_copy(&made),
+            Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+        };
+        let footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+            Offset: 0,
+            Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
+                Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                Width: 1,
+                Height: 1,
+                Depth: 1,
+                RowPitch: 256,
+            },
+        };
+        let source = D3D12_TEXTURE_COPY_LOCATION {
+            pResource: std::mem::transmute_copy(&from),
+            Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: footprint },
+        };
+        list.CopyTextureRegion(&to, 0, 0, 0, &source, None);
+        list.Close().ok()?;
+        let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE).ok()?;
+        queue.ExecuteCommandLists(&[Some(windows::core::Interface::cast(&list).ok()?)]);
+        queue.Signal(&fence, 1).ok()?;
+        // (Without an event: this waits.)
+        fence.SetEventOnCompletion(1, windows::Win32::Foundation::HANDLE::default()).ok()?;
+        Some(made)
+    }
 }
 
 /// The title's CPU occlusion image (`CS_InitDepthPyramidWithCpuOcclusion3x3`
@@ -774,8 +787,6 @@ fn far_occlusion() -> Option<&'static ID3D12Resource> {
 /// view is a 2D texture's or an array's; else a null one of its kind. The
 /// CPU occlusion image gets [`far_occlusion`] instead.
 fn neutral_for(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<ID3D12Resource> {
-    const TEXTURE2D: u32 = 4;
-    const TEXTURE2D_ARRAY: u32 = 5;
     let (format, dimension) = match view {
         View::Shader(_, Some(desc)) => (desc[0], desc[1]),
         View::Placed(false, resource, desc) if resource[0] != 1 => (desc[0], desc[1]),
@@ -806,6 +817,20 @@ fn neutral_for(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<ID3D12Res
             return Some(texture.clone());
         }
     }
+    neutral_srv(view, at, true)
+}
+
+/// [`neutral_for`] with the gray or the black stand-in ([`neutral`],
+/// [`neutral_black`]): `VICTORY_TEX_NEUTRAL_BIND=1` picks it by the format
+/// class of the texture it stands in for (`crate::tex_neutral::grey`).
+fn neutral_srv(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE, grey: bool) -> Option<ID3D12Resource> {
+    const TEXTURE2D: u32 = 4;
+    const TEXTURE2D_ARRAY: u32 = 5;
+    let dimension = match view {
+        View::Shader(_, Some(desc)) => desc[1],
+        View::Placed(false, resource, desc) if resource[0] != 1 => desc[1],
+        _ => 0,
+    };
     let desc = match dimension {
         TEXTURE2D => D3D12_SHADER_RESOURCE_VIEW_DESC {
             Format: DXGI_FORMAT_R8G8B8A8_UNORM,
@@ -828,7 +853,7 @@ fn neutral_for(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<ID3D12Res
             return None;
         }
     };
-    let (Some(texture), Some(host)) = (neutral(), host()) else {
+    let (Some(texture), Some(host)) = (if grey { neutral() } else { neutral_black() }, host()) else {
         null_for(view, at);
         return None;
     };
@@ -3314,14 +3339,13 @@ impl HostHeap {
                     flash_diag::note(flash_diag::Event::EarlyFlipUnuploaded);
                 }
             }
-            if let Some(kept) = make(&view, self.at(f.index)) {
-                self.note_kind(f.index, view_slot_kind(&view));
             let made = make_twinned(&view, self.at(f.index), None, Some(f.index));
             if made.is_none() {
                 // Nothing was written: the slot keeps what it showed (probe).
                 crate::null_slot::landed(f.index, crate::null_slot::Kind::of(&view), false);
             }
             if let Some(kept) = made {
+                self.note_kind(f.index, view_slot_kind(&view));
                 #[cfg(feature = "diagnostics")]
                 note_before(f.index, shown, if f.late.is_some() { "shown after its upload" } else { "flip" });
                 self.put(f.index);
@@ -3950,10 +3974,8 @@ impl HostHeap {
     pub(crate) fn make_at(&self, index: u32, view: &View) {
         self.note_kind(index, view_slot_kind(view));
         let _making = super::enter_view_make();
-        let kept = make_twinned(view, self.at(index), self.twin(index));
-        self.table_word(index, if kept.is_some() { slot_word(view) | twin_by_bits() } else { 0 });
         let kept = make_twinned(view, self.at(index), self.twin(index), Some(index));
-        self.table_word(index, if kept.is_some() { slot_word(view) } else { 0 });
+        self.table_word(index, if kept.is_some() { slot_word(view) | twin_by_bits() } else { 0 });
         if kept.is_some() {
             self.put(index);
         } else {
@@ -6946,6 +6968,25 @@ fn make_twinned(
             let resource = *resource as crate::object::This;
             if let Some(copy) = crate::resource::host_copy(resource) {
                 let texture = &copy.texture;
+                // `VICTORY_TEX_NEUTRAL_BIND=1` (off by default): a texture whose
+                // host copy **no** upload, copy, target, clear or resolve ever
+                // wrote shows what the driver left in the card's memory - white
+                // or RGB noise (found by `VICTORY_TEXGIFT`). Instead, the slot's
+                // view is made over a DEFINED 1x1 stand-in of the same format
+                // class (0.5 grey for colour, black for data). No wait, no
+                // lock, no second drawing path: the view is made like any
+                // other, only over another resource; with the switch off this
+                // is one `OnceLock` load.
+                if crate::tex_neutral::on() {
+                    // SAFETY: a live resource.
+                    let own = unsafe { texture.GetDesc() }.Format.0 as u32;
+                    if crate::tex_neutral::replaces(resource as usize, own)
+                        && let Some(stand_in) = neutral_srv(view, at, crate::tex_neutral::grey(own))
+                    {
+                        crate::tex_neutral::replaced(resource as usize, own);
+                        return Some(Some(stand_in));
+                    }
+                }
                 // The title's views of textures with a stencil plane, as it
                 // describes them (format, dimension, component mapping, a
                 // pad, then first level, levels, plane): each distinct one

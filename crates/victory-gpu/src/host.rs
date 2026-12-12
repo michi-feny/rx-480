@@ -10591,6 +10591,10 @@ impl HostList {
     /// the list copies it when it closes. The title's CPU encodes the photo
     /// from that texture's title memory.
     pub(crate) fn render_target_written(&self, resource: crate::object::This) {
+        // `VICTORY_TEX_NEUTRAL_BIND=1` (off by default): a draw names this
+        // texture as a render target, so it has a writer (`crate::tex_neutral`).
+        // With the switch off one `OnceLock` load.
+        crate::tex_neutral::written(resource as usize);
         if crate::texback::render_target_wanted(resource) {
             self.register_texture_back(resource);
         }
@@ -14291,6 +14295,10 @@ impl Meter {
             crate::prep_parts::line(frames);
             crate::thread_cpu::line(frames);
             crate::draw::task18_line(frames);
+            // `VICTORY_TEX_NEUTRAL_BIND=1` (off by default): views bound to
+            // the stand-in, textures replaced and writes that came after, per
+            // 10 s (`crate::tex_neutral`).
+            crate::tex_neutral::line(crate::frame::current());
             #[cfg(feature = "diagnostics")]
             split_line(frames);
             {

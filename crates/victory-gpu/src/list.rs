@@ -1771,6 +1771,10 @@ extern "system" fn clear_dsv(
         if crate::resource::depth_and_unordered(record.resource) {
             crate::resource::DEPTH_UNORDERED[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
+        // `VICTORY_TEX_NEUTRAL_BIND=1` (off by default): a cleared depth
+        // target has a writer (`crate::tex_neutral`); with the switch off one
+        // `OnceLock` load.
+        crate::tex_neutral::written(record.resource as usize);
         let dsv = host.dsv(texture, record.depth_desc().as_ref());
         #[cfg(feature = "diagnostics")]
         list.note_timing(|| "clear_dsv depth".to_owned());

@@ -218,6 +218,11 @@ pub mod title_tune;
 #[cfg(windows)]
 mod texture;
 mod texorder;
+/// `VICTORY_TEX_NEUTRAL_BIND=1` (off by default): a texture that was never
+/// written gets a defined view instead of whatever the driver left in the
+/// card's memory.
+#[cfg(windows)]
+mod tex_neutral;
 pub mod timeline;
 #[cfg(windows)]
 pub mod titlewrite;

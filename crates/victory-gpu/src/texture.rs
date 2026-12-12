@@ -826,6 +826,10 @@ static HOST_WRITTEN: Mutex<Option<std::collections::HashSet<usize>>> = Mutex::ne
 pub(crate) fn host_written(resource: This) {
     // Probe (line 2): the texture has content now.
     crate::meas::tex_life::written(resource as usize);
+    // `VICTORY_TEX_NEUTRAL_BIND=1` (off by default): this texture has a
+    // writer, so its slot views are not replaced by the neutral stand-in
+    // (`crate::tex_neutral`). With the switch off: one `OnceLock` load.
+    crate::tex_neutral::written(resource as usize);
     let new = {
         let mut set = HOST_WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
         set.get_or_insert_with(Default::default).insert(resource as usize)
@@ -1316,6 +1320,10 @@ impl PreludeUpload {
         cmd_list: &ID3D12GraphicsCommandList,
         mut keep: impl FnMut(&ID3D12Resource),
     ) {
+        // `VICTORY_TEX_NEUTRAL_BIND=1` (off by default): the copy recorded
+        // here brings this texture its content - the first writer it gets is
+        // the upload from the title's memory (`crate::tex_neutral`).
+        crate::tex_neutral::written(self.resource);
         let texture = &self.copy.texture;
         // A host copy made whole from the store (`crate::texstore`): its larger
         // levels, once, before the ones from title memory.
