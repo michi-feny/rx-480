@@ -42,10 +42,14 @@ use windows::Win32::Graphics::Direct3D12::{
 
 use crate::object::This;
 
-/// `VICTORY_ALIAS_PAARE=1` (Vorgabe aus).
+/// `VICTORY_ALIAS_PAARE=1` (Vorgabe aus). Also `VICTORY_ALIAS_PROBE=1` turns
+/// this census on (Auftrag H): the probe's line reads these very counters, so
+/// the pairs are not counted a second time.
 pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| crate::switch::on("VICTORY_ALIAS_PAARE"))
+    *ON.get_or_init(|| {
+        crate::switch::on("VICTORY_ALIAS_PAARE") || crate::switch::flag_on("VICTORY_ALIAS_PROBE")
+    })
 }
 
 /// Die schon gezaehlten Paare: (Ziel, Quelle). Ein Paar zaehlt einmal.
@@ -166,6 +170,13 @@ pub(crate) fn pair(placed: This, source: This, from_desc: &D3D12_RESOURCE_DESC, 
         ROH.fetch_add(1, Relaxed);
     }
     sum();
+}
+
+/// The two numbers the plan's `alias_probe` line asks for: `pairs`, the pairs
+/// whose formats differ, and `raw_rowmajor`, of those the ones whose byte count
+/// matches on both sides - the case a raw row-major copy would complete.
+pub(crate) fn counts_foreign() -> (u64, u64) {
+    (FORMATFREMD.load(Relaxed), ROH.load(Relaxed))
 }
 
 /// Die Summenzeile, hoechstens einmal je 10 s.

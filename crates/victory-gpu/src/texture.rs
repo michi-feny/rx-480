@@ -824,6 +824,8 @@ static HOST_WRITTEN: Mutex<Option<std::collections::HashSet<usize>>> = Mutex::ne
 
 /// A host copy or resolve writes `resource`.
 pub(crate) fn host_written(resource: This) {
+    // Probe (line 2): the texture has content now.
+    crate::meas::tex_life::written(resource as usize);
     let new = {
         let mut set = HOST_WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
         set.get_or_insert_with(Default::default).insert(resource as usize)
@@ -906,6 +908,8 @@ pub(crate) fn forget(resource: usize) {
     if let Some(set) = set.as_mut() {
         set.remove(&resource);
     }
+    // Probe (line 2): a re-used address must not inherit an old history.
+    crate::meas::tex_life::forget(resource);
     // Its memory may be given to other textures now (run 177: most of the
     // "HERO LEAD" lines were views in memory a released texture had held).
     HOST_WRITTEN_AT.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, d| d.5 != resource);
@@ -1126,6 +1130,10 @@ pub(crate) struct Digest(pub(crate) u128);
 /// texture the title placed there may be no memory of the larger ones, and
 /// what lies there is another texture's. (After victory-amd 4436f8f1.)
 pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
+    // Probe (line 2): the texture was asked for. Whether a copy follows is
+    // noted below, where the copy is recorded; a path that leaves here without
+    // one leaves the texture counted as never written.
+    crate::meas::tex_life::seen(resource as usize);
     let first = if crate::resource::held_only() { first } else { 0 };
     let host_written = HOST_WRITTEN
         .lock()
@@ -1212,6 +1220,8 @@ pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
     // title memory changes (including 3-buffer Bink video rings) and eliminates
     // the race with `VICTORY_JOIN_PARTS` / `VICTORY_THIN`.
     let on_demand = if staging.on_demand { crate::resource::host_tiled(resource) } else { None };
+    // Probe (line 2): a copy is recorded for this texture, so it has content.
+    crate::meas::tex_life::written(resource as usize);
     list.defer_texture(PreludeUpload {
         staging,
         copy,
@@ -1492,6 +1502,8 @@ pub(crate) fn zeros(list: &HostList, host: &crate::host::Host, texture: &ID3D12R
 /// other order than recorded, lose the first one's write under the zeros
 /// of the other; so does an upload recorded and not yet submitted.
 pub(crate) fn card_writes(list: &HostList, resource: This, texture: &ID3D12Resource, level: Option<u32>) {
+    // Probe (line 2): a GPU copy writes it.
+    crate::meas::tex_life::written(resource as usize);
     let Some(on_demand) = crate::resource::host_tiled(resource) else {
         return;
     };

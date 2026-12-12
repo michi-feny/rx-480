@@ -14256,6 +14256,10 @@ impl Meter {
             let [back_ms, back_mb] = [0, 1].map(|i| {
                 COPY_BACK[i].swap(0, Ordering::Relaxed) as f64 / [1e3, 1e6][i] / frames
             });
+            // Auftrag H (line 21): the split inside `preparing`, by path, for the
+            // `frame_parts` line. The numbers are the frame line's own; nothing
+            // is measured twice.
+            crate::meas::frame_parts::note(cpu, texture_ms, copy_ms, gpu, back_ms, ms);
             LINE_EPOCH.fetch_add(1, Ordering::Relaxed);
             let dropped = crate::draw::take_dropped() as f64 / frames;
             let skipped_list = crate::draw::take_skipped_by_list() as f64 / frames;
@@ -14659,6 +14663,9 @@ impl Host {
         };
         // N19: die BARY-Zeile des abgelaufenen Frames (Vorgabe AUS).
         crate::n19_bary::tick();
+        // Auftrag H: the five measurement lines, each at its own 10 s windows
+        // (all of them off by default: five cached atomic loads per present).
+        crate::meas::tick();
         self.present_planes_inner(texture, state, overlay, frame, true)
     }
 
@@ -15083,6 +15090,16 @@ impl Host {
                     }
                 })
                 .flatten();
+            // Auftrag H (line 20): the vertical stripes, measured on the real
+            // backwall - the same read-back and the same two transitions as the
+            // frame probe above. With `VICTORY_IMAGE_STRIPES` off (the default)
+            // `take` returns at once: no barrier, no copy.
+            #[cfg(feature = "diagnostics")]
+            let stripes = if composed {
+                crate::meas::image_stripes::take(&self.device, list, &back)
+            } else {
+                None
+            };
             #[cfg(feature = "diagnostics")]
             let probe = if slot.is_some() || composed {
                 None
@@ -15237,6 +15254,12 @@ impl Host {
                 crate::capture::save_read_back(frame, &buffer, &footprint);
                 // N5: derselbe Ruecklesepuffer, keine zweite Kopie.
                 crate::image_census::read_full(&buffer, &footprint);
+            }
+            // Auftrag H (line 20): the stripes' one line, from the read-back of
+            // this present.
+            #[cfg(feature = "diagnostics")]
+            if let Some((buffer, footprint)) = stripes {
+                crate::meas::image_stripes::line(&buffer, &footprint);
             }
             #[cfg(feature = "diagnostics")]
             crate::replay::record::present(texture, state);

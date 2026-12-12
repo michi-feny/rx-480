@@ -101,6 +101,9 @@ pub(crate) fn tick() {
     let need = FRAME_NEED.swap(0, Ordering::Relaxed);
     let with = FRAME_WITH.swap(0, Ordering::Relaxed);
     let out = FRAME_OUT.swap(0, Ordering::Relaxed);
+    // Auftrag H (line 30): the same numbers, summed over 10 s for the plan's
+    // `bary: need=â€¦ fallback=â€¦ refused=â€¦` line. Not counted twice.
+    crate::meas::bary::note(need, with, out);
     if need == 0 && with == 0 && out == 0 {
         return;
     }

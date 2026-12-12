@@ -130,6 +130,7 @@ mod pool;
 mod build_budget;
 #[cfg(windows)]
 mod prep_parts;
+mod meas;
 mod n15_pipebau;
 #[cfg(windows)]
 mod thread_cpu;
