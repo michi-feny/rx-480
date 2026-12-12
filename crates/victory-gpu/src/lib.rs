@@ -135,7 +135,8 @@ mod skip_clear;
 mod tiles;
 pub mod signature;
 mod switch;
-#[cfg(all(windows, feature = "diagnostics"))]
+mod alias_paare;
+#[cfg(windows)]
 mod ab;
 #[cfg(windows)]
 mod tdr;

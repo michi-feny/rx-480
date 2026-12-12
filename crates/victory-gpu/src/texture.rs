@@ -236,6 +236,14 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
     ) else {
         return false;
     };
+    // N3: `VICTORY_ALIAS_PAARE=1` (Vorgabe AUS) — nur messen, nichts aendern.
+    // Ein Paar, das bis hierher kommt, hat `resource::alias_of` passiert; ob
+    // es format-fremd ist, sagt erst der Vergleich der beiden Beschreibungen.
+    if crate::alias_paare::on() {
+        // SAFETY: live textures.
+        let (of_from, of_to) = unsafe { (from.GetDesc(), to.GetDesc()) };
+        crate::alias_paare::pair(placed, source, &of_from, &of_to);
+    }
     let Some(host) = host() else { return false };
     let through = {
         let mut map = THROUGH.lock().unwrap_or_else(|e| e.into_inner());
