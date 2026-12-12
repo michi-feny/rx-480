@@ -329,6 +329,36 @@ fn card_room_kept_on() -> bool {
 /// buffers, so no room is kept for them any more.
 static CARD_REFUSED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 
+/// Titel-Puffer, die fuer eine Kartenkopie gross genug waren und keine
+/// bekamen, solange sie leben (N5, `crate::image_census`): die Zahl
+/// `puffer_ohne_kopie` der Bildzeile. Solche Puffer liest der Titel als
+/// Nullen (die Zeile "no card copy for a title buffer ..." nennt den Grund,
+/// `shadow.rs` bei [`CARD_REFUSED`]).
+static NO_CARD: Mutex<Vec<std::sync::Weak<Shadow>>> = Mutex::new(Vec::new());
+
+/// `make_buffer_shadow` meldet hier einen Puffer ohne Kartenkopie an.
+fn note_without_card(shadow: &Arc<Shadow>) {
+    let mut list = NO_CARD.lock().unwrap_or_else(|e| e.into_inner());
+    if list.len() >= 4096 {
+        list.retain(|w| w.strong_count() > 0);
+    }
+    list.push(Arc::downgrade(shadow));
+}
+
+/// Wie viele Titel-Puffer **jetzt** leben und keine Kartenkopie haben
+/// (`puffer_ohne_kopie` der Bildzeile, `crate::image_census`).
+pub(crate) fn buffers_without_card() -> u64 {
+    let mut list = NO_CARD.lock().unwrap_or_else(|e| e.into_inner());
+    list.retain(|w| w.strong_count() > 0);
+    list.len() as u64
+}
+
+/// Titel-Puffer, denen die Karte seit dem Start keine Kopie gab
+/// (`karte_abgelehnt` der Bildzeile, `crate::image_census`).
+pub(crate) fn card_refused() -> u64 {
+    CARD_REFUSED[0].load(Ordering::Relaxed)
+}
+
 /// The bytes of the card's memory the texture queue leaves free for card
 /// copies of title buffers not made yet ([`card_room_kept_on`]): 0 with
 /// the switch off or without card copies.
@@ -7571,7 +7601,13 @@ fn make_buffer_shadow(start: u64, len: u64) -> Option<Arc<Shadow>> {
     }
     let mut shadow = Shadow::new(buffer, data, gpu, start, len);
     shadow.card = card;
-    Some(Arc::new(shadow))
+    let shadow = Arc::new(shadow);
+    // N5: gross genug fuer eine Kartenkopie und keine bekommen - der Titel
+    // liest diesen Puffer als Nullen; die Bildzeile zaehlt ihn mit.
+    if big && shadow.card.is_none() {
+        note_without_card(&shadow);
+    }
+    Some(shadow)
 }
 
 /// As [`find`] with no length, for a root view a shader only reads (a root

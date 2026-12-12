@@ -14642,6 +14642,13 @@ impl Host {
         };
         crate::ebenen::swap_format(format.0 as u32);
         let (width, height) = (desc.Width as u32, desc.Height);
+        // Stufe 2 (N5, `VICTORY_SIZE_LOG=1`, Vorgabe AUS): die Groessen, aus
+        // denen das Bild gemacht wird, einmal je Sekunde. Ohne den Schalter
+        // ein `OnceLock`-Blick.
+        crate::size_log::note_title(width, height);
+        crate::size_log::note_swapchain(width, height);
+        crate::size_log::note_composer(width, height);
+        crate::size_log::tick();
         let mut presenter = self.presenter.lock().unwrap_or_else(|e| e.into_inner());
         if presenter.is_none() {
             *presenter = match self.presenter(width, height, format) {
@@ -15012,6 +15019,42 @@ impl Host {
             } else {
                 crate::popwatch::take(&self.device, list, texture)
             };
+            // N5 (`VICTORY_IMAGE_CENSUS=1`, Vorgabe AUS): die Bildmessung liest
+            // 36 ganze Zeilen des fertigen Bildes. Quelle ist `back` (was auf
+            // den Schirm geht), wenn der Composer es geschrieben hat, sonst die
+            // praesentierte Textur, die gleich danach hineinkopiert wird -
+            // beide stehen hier in COPY_SOURCE. Laeuft fuers Speichern schon
+            // ein Ruecklesen (`capture`), wird **keine** zweite Kopie gemacht;
+            // dann rechnet `image_census::read_full` auf jenem Puffer.
+            let bild = {
+                #[cfg(feature = "diagnostics")]
+                let schon_gelesen = capture.is_some();
+                #[cfg(not(feature = "diagnostics"))]
+                let schon_gelesen = false;
+                let direct = matches!(&p.output, PresentOutput::Direct(_));
+                let (quelle, zurueck) = if !direct || schon_gelesen {
+                    (None, false)
+                } else if composed {
+                    list.ResourceBarrier(&[transition(
+                        &back,
+                        D3D12_RESOURCE_STATE_COPY_DEST,
+                        D3D12_RESOURCE_STATE_COPY_SOURCE,
+                    )]);
+                    (Some(&back), true)
+                } else {
+                    (Some(texture), false)
+                };
+                let genommen = quelle
+                    .and_then(|src| crate::image_census::take(&self.device, list, src, width, height, format));
+                if zurueck {
+                    list.ResourceBarrier(&[transition(
+                        &back,
+                        D3D12_RESOURCE_STATE_COPY_SOURCE,
+                        D3D12_RESOURCE_STATE_COPY_DEST,
+                    )]);
+                }
+                genommen
+            };
             p.panel.draw(self, copy, &back, (width, height), format);
             let hud_rect = p.panel.rect().unwrap_or([0; 4]);
             #[cfg(not(feature = "diagnostics"))]
@@ -15108,11 +15151,16 @@ impl Host {
             if let Some(taken) = watched {
                 crate::popwatch::sent(taken, flown, frame);
             }
+            if let Some(taken) = bild {
+                crate::image_census::sent(taken, flown);
+            }
             #[cfg(not(feature = "diagnostics"))]
             let _ = flown;
             #[cfg(feature = "diagnostics")]
             if let Some((buffer, footprint)) = capture {
                 crate::capture::save_read_back(frame, &buffer, &footprint);
+                // N5: derselbe Ruecklesepuffer, keine zweite Kopie.
+                crate::image_census::read_full(&buffer, &footprint);
             }
             #[cfg(feature = "diagnostics")]
             crate::replay::record::present(texture, state);

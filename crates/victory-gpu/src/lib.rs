@@ -39,6 +39,12 @@ mod lightprobe;
 mod texlate;
 #[cfg(windows)]
 mod texstore;
+#[cfg(windows)]
+mod image_census;
+#[cfg(windows)]
+mod image_stats;
+#[cfg(windows)]
+mod size_log;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod capture;
 #[cfg(windows)]
