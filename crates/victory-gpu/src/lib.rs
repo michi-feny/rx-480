@@ -236,6 +236,10 @@ pub mod recomp_mem;
 mod texback;
 #[cfg(windows)]
 mod wc;
+/// `VICTORY_SKIP_DATEI=<path>`, default OFF: group IDs from a file whose draws
+/// and dispatches are not recorded at all ([`skip_file`]).
+#[cfg(windows)]
+mod skip_file;
 #[cfg(windows)]
 pub use wc::title_memory_protection;
 

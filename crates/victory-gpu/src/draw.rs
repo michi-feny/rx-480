@@ -5430,6 +5430,12 @@ impl State {
     pub(crate) fn dispatch(&mut self, list: &HostList, x: u32, y: u32, z: u32, flags: u32) {
         let _pp = crate::prep_parts::Scope::rec(crate::prep_parts::Part::RecDispatch);
         self.clear_window(list);
+        // `VICTORY_SKIP_DATEI` (default OFF): a dispatch whose group ID is in
+        // the file is thrown away **before** recording. With the switch off the
+        // call costs one `OnceLock` load.
+        if crate::skip_file::skipped(self.pipeline as This, crate::skip_file::Kind::Dispatch) {
+            return;
+        }
         if crate::pipeline::is_skipped(self.pipeline as This) {
             SKIPPED_BY_LIST.fetch_add(1, Ordering::Relaxed);
             #[cfg(feature = "diagnostics")]
@@ -6100,6 +6106,11 @@ impl State {
 
     pub(crate) fn dispatch_mesh(&mut self, list: &HostList, x: u32) {
         self.window = None;
+        // `VICTORY_SKIP_DATEI` (default OFF): the same decision as in `draw`,
+        // taken before recording.
+        if crate::skip_file::skipped(self.pipeline as This, crate::skip_file::Kind::Dispatch) {
+            return;
+        }
         if crate::draw_map::skip_draw() || self.skip_half_shadow() {
             return;
         }
@@ -7493,6 +7504,13 @@ impl State {
     ) {
         let _pp = crate::prep_parts::Scope::rec(crate::prep_parts::Part::RecDrawIndexed);
         self.clear_window(list);
+        // `VICTORY_SKIP_DATEI` (default OFF): a draw whose group ID is in the
+        // file is thrown away **before** recording - no binding, no drawing, no
+        // recording time. The open indirect batch is closed as for every direct
+        // draw (the order stays). With the switch off: one `OnceLock` load.
+        if crate::skip_file::skipped(self.pipeline as This, crate::skip_file::Kind::Draw) {
+            return;
+        }
         if crate::draw_map::skip_draw() || self.skip_half_shadow() {
             return;
         }
@@ -7626,6 +7644,11 @@ impl State {
     ) {
         let _pp = crate::prep_parts::Scope::rec(crate::prep_parts::Part::RecDrawIndexed);
         self.clear_window(list);
+        // `VICTORY_SKIP_DATEI` (default OFF): the same decision as in `draw`,
+        // taken before recording.
+        if crate::skip_file::skipped(self.pipeline as This, crate::skip_file::Kind::Draw) {
+            return;
+        }
         if crate::draw_map::skip_draw() || self.skip_half_shadow() {
             return;
         }
@@ -7838,6 +7861,12 @@ impl State {
         arguments: u64,
         count: Option<u64>,
     ) -> bool {
+        // `VICTORY_SKIP_DATEI` (default OFF): the same decision on the indirect
+        // way, before the argument clamp can touch the indirect buffer. With
+        // the switch off: one `OnceLock` load.
+        if crate::skip_file::skipped(self.pipeline as This, crate::skip_file::Kind::of_indirect(kind)) {
+            return true;
+        }
         // Skip before the argument clamp can mutate the indirect buffer.
         if crate::pipeline::is_skipped(self.pipeline as This) {
             SKIPPED_BY_LIST.fetch_add(1, Ordering::Relaxed);

@@ -731,6 +731,17 @@ pub(crate) fn any_shader_skipped_always(shaders: &[Arc<Shader>]) -> bool {
     shaders.iter().any(|s| skips.get(&s.hash) == Some(&0))
 }
 
+/// The first stage's hash of a pipeline, without a copy: the group ID that a
+/// skip file names and the draw map counts draws under (`None` without a
+/// pipeline).
+#[cfg(windows)]
+pub(crate) fn first_hash(this: This) -> Option<&'static str> {
+    if this.is_null() {
+        return None;
+    }
+    pipeline(this).shaders.first().map(|s| s.hash.as_str())
+}
+
 /// The shader of `p` that is left out, and one frame in how many it runs in
 /// (0: none).
 #[cfg(windows)]

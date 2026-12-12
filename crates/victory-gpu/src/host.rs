@@ -14685,6 +14685,10 @@ impl Host {
         frame: u64,
         allow_primary: bool,
     ) -> Option<bool> {
+        // `VICTORY_SKIP_DATEI` (default OFF): reload the skip list before the
+        // next frame draws when its file changed, and print its counter line
+        // (nothing while the switch is off).
+        crate::skip_file::frame();
         // SAFETY: a live resource.
         let desc = unsafe { texture.GetDesc() };
         let fallback_on = crate::compose::ui_plane_fallback_on();
