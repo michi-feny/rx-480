@@ -120,6 +120,8 @@ fn shader(stage: &'static str, bytes: &[u8]) -> Arc<Shader> {
         .or_insert_with(|| {
             KEPT[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             KEPT[1].fetch_add(bytes.len() as u64, std::sync::atomic::Ordering::Relaxed);
+            // N8 (a): ein angekommener Shader-Container, je Stufe.
+            crate::shader_ablage::arrived(stage);
             Arc::new(Shader {
                 stage,
                 hash: full.to_hex()[..16].to_owned(),
@@ -208,6 +210,12 @@ impl Shader {
                         error = %e,
                         "shader does not translate; its pipelines' draws are dropped"
                     ),
+                }
+                // N8 (a): was aus dem Shader geworden ist (`VICTORY_SHADERABLAGE`).
+                crate::shader_ablage::translated(self.stage, done.is_ok());
+                // N8 (0)/(0b): welches Programm nicht uebersetzt (`VICTORY_UEBERSETZUNG`).
+                if let Err(e) = &done {
+                    crate::shader_ablage::untranslated(self.stage, &self.hash, &self.container, &e.to_string());
                 }
                 done.ok()
             })
@@ -533,6 +541,21 @@ pub(crate) fn note_real_drop(this: This, fallback: &'static str) {
     };
     let mut map = REAL_DROPS.lock().unwrap_or_else(|e| e.into_inner());
     let entries = map.get_or_insert_with(HashMap::new);
+    // N8 (a): dieselbe Stelle zaehlt fuer die Sonde — Klasse und Programm-Hash.
+    crate::nopipe::miss(nopipe_class(this), nopipe_program(this));
+    // N8 (d): warum der Draw nicht in der Karte des Frames steht.
+    crate::draww_eg::note(
+        &if this.is_null() { String::new() } else { make::hashes(&pipeline(this).host) },
+        if this.is_null() {
+            "keine"
+        } else if pipeline(this).host.graphics.is_some() {
+            "vertex"
+        } else {
+            "compute"
+        },
+        fallback,
+        &why,
+    );
     if entries.len() < 256 || entries.contains_key(&why) {
         *entries.entry(why).or_default() += 1;
     }
@@ -553,6 +576,50 @@ pub(crate) fn bary_needs(this: This) -> Option<bool> {
 
 /// Drains accumulated genuine drop reasons, sorted most-frequent first.
 #[cfg(windows)]
+/// N8 (a): die Klasse eines verlorenen Draws, gemessen in dieser Reihenfolge —
+/// `kein-handle`, `bremse`, `lib-leer`, `uebersetzung`, `bau-abgelehnt`,
+/// `wird-gemacht` (siehe [`crate::nopipe`]).
+#[cfg(windows)]
+fn nopipe_class(this: This) -> u8 {
+    use crate::nopipe;
+    if this.is_null() {
+        return nopipe::KEIN_HANDLE;
+    }
+    let p = pipeline(this);
+    // `bremse`: die Wartenden, die der Rahmen ohnehin fuehrt (`make::waiting`).
+    if make::waiting() > 0 {
+        return nopipe::BREMSE;
+    }
+    match make::decided(&p.host) {
+        Some(true) => nopipe::BAU_ABGELEHNT,
+        Some(false) => {
+            if make::failed_shaders(&p.host) > 0 {
+                nopipe::UEBERSETZUNG
+            } else {
+                nopipe::BAU_ABGELEHNT
+            }
+        }
+        None => {
+            if library::LOADED.load(std::sync::atomic::Ordering::Relaxed) == 0
+                && library::MADE.load(std::sync::atomic::Ordering::Relaxed) > 0
+            {
+                nopipe::LIB_LEER
+            } else {
+                nopipe::WIRD_GEMACHT
+            }
+        }
+    }
+}
+
+/// N8 (a): der Programm-Hash eines Pipelines-Handles (0 ohne Handle).
+#[cfg(windows)]
+fn nopipe_program(this: This) -> u64 {
+    if this.is_null() {
+        return 0;
+    }
+    make::program_word(&pipeline(this).host)
+}
+
 pub(crate) fn take_real_drops() -> Vec<(String, u64)> {
     let drops = REAL_DROPS.lock().unwrap_or_else(|e| e.into_inner()).take();
     let mut drops: Vec<(String, u64)> = drops.into_iter().flatten().collect();

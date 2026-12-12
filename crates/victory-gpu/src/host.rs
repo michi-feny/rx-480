@@ -11359,6 +11359,8 @@ impl HostList {
             let notes = Box::new(move || unsafe {
                 let words = at as *mut u32;
                 let (largest, all) = (words.add(1).read_volatile(), words.add(2).read_volatile());
+                // N8 (c): die zwei verlangten Worte sichtbar machen (`VICTORY_WI`).
+                crate::wi::note(largest, all);
                 MESH_GROUPS[0].fetch_max(u64::from(largest), Ordering::Relaxed);
                 MESH_GROUPS[1].fetch_add(u64::from(all), Ordering::Relaxed);
                 let (refused, biggest, packed_ovf) = (

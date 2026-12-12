@@ -7288,7 +7288,10 @@ impl State {
             return;
         }
         let listed = crate::capture::listed(crate::queue::presented() + 1);
-        let logged = listed || TRACED.fetch_add(1, Ordering::Relaxed) < 64;
+        // N8 (c): `VICTORY_TRACE_PROGRAMS=<hash>` zeichnet die Spur fuer genau
+        // diese Programme, unabhaengig von den ersten 64 Draws.
+        let named = crate::trace_programs::wants(self.pipeline as This);
+        let logged = named || listed || TRACED.fetch_add(1, Ordering::Relaxed) < 64;
         let targets: Vec<String> = self
             .targets
             .iter()

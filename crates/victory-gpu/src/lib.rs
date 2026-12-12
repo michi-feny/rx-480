@@ -153,6 +153,23 @@ mod n20_schalter;
 #[cfg(windows)]
 mod sampler;
 #[cfg(windows)]
+mod nopipe;
+#[cfg(windows)]
+mod psodeser;
+#[cfg(windows)]
+mod shader_ablage;
+#[cfg(windows)]
+mod shaderzeit;
+#[cfg(windows)]
+#[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
+mod trace_programs;
+#[cfg(windows)]
+mod draww_eg;
+#[cfg(windows)]
+mod ei_max;
+#[cfg(windows)]
+mod wi;
+#[cfg(windows)]
 pub mod shader_cache;
 #[cfg(windows)]
 mod shader_replace;

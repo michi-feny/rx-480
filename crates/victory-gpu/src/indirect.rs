@@ -592,6 +592,16 @@ fn validate_layout(
     (bytes <= u64::from(u32::MAX)).then_some(bytes)
 }
 
+/// N8 (d): `MaxCommandCount` gegen die Bytes des Argumentpuffers, aus dem der
+/// Aufruf liest (`crate::ei_max`). Ohne `VICTORY_EI_CLAMP` aendert das nichts.
+fn ei_bounded(source: &str, src: (&ID3D12Resource, u64), (kind, stride, records): (u32, u32, u32)) -> (u32, u32, u32) {
+    // SAFETY: a live resource the caller is about to read.
+    let width = unsafe { src.0.GetDesc() }.Width;
+    let bytes = width.saturating_sub(src.1);
+    let records = crate::ei_max::clamp(kind, source, records, stride, bytes);
+    (kind, stride, records)
+}
+
 /// Records, in `list`, the non-destructive clamp of up to `records` records of
 /// `kind` (PC argument numbering) `stride` bytes apart from `src` (and bounded
 /// by the 32-bit count in `count` when given) into a device-local scratch
@@ -606,6 +616,9 @@ pub(crate) fn bound(
     count: Option<(&ID3D12Resource, u64)>,
     spec: (u32, u32, u32),
 ) -> Option<ID3D12Resource> {
+    // N8 (d): verlangt der Titel mehr Records, als sein Puffer haelt?
+    // `VICTORY_EI_CLAMP` (Vorgabe AUS) kuerzt, sonst wird nur gesagt.
+    let spec = ei_bounded("titel", src, spec);
     let bytes = validate_layout(spec, src.1, count.map(|(_, off)| off))?;
     let (c, budget, dst) = (clamp()?, list.budget()?, list.indirect_scratch(bytes)?);
     clamp_into(list, c, &dst, budget, src, count, spec, false).then_some(dst)
@@ -626,6 +639,8 @@ pub(crate) fn bound_ahead(
     src: (&ID3D12Resource, u64),
     spec: (u32, u32, u32),
 ) -> Option<ID3D12Resource> {
+    // N8 (d): wie in `bound`.
+    let spec = ei_bounded("titel-window", src, spec);
     let bytes = validate_layout(spec, src.1, None)?;
     let (c, budget, dst) = (clamp()?, list.budget()?, list.indirect_scratch(bytes)?);
     clamp_into(list, c, &dst, budget, src, None, spec, true).then_some(dst)

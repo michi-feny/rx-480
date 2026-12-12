@@ -173,6 +173,33 @@ static SKIPPED_BAD: AtomicU64 = AtomicU64::new(0);
 /// The keys of the pipelines the driver's compiler crashed on
 /// (`warm-bad.txt` beside the pipeline library, one key to a line, then
 /// anything; `#` begins a comment), loaded on first use. `VICTORY_WARM_BAD=0`
+/// N8 (a): ob die Antwort da ist, und ob sie eine Host-Pipeline ist —
+/// `None` solange sie noch gemacht wird, `Some(true)` mit, `Some(false)` ohne.
+pub(crate) fn decided(p: &Pending) -> Option<bool> {
+    p.made.get().map(|made| made.is_some())
+}
+
+/// N8 (a): wie viele seiner Shader nicht uebersetzen.
+pub(crate) fn failed_shaders(p: &Pending) -> usize {
+    p.shaders
+        .iter()
+        .filter(|s| matches!(s.translated.get(), Some(None)))
+        .count()
+}
+
+/// N8 (a): ein Programm-Wort aus den Shader-Hashes (die ersten 16 Hexziffern
+/// von `hash`, wie `Shader::hash` sie fuehrt), fuer die Programm-Spalte der
+/// Sonde. `0` ohne Shader.
+pub(crate) fn program_word(p: &Pending) -> u64 {
+    let mut word = 0u64;
+    for s in &p.shaders {
+        let digits: String = s.hash.chars().filter(|c| c.is_ascii_hexdigit()).take(16).collect();
+        let part = u64::from_str_radix(&digits, 16).unwrap_or(0);
+        word = word.rotate_left(7) ^ part;
+    }
+    word
+}
+
 /// leaves the file unread.
 static BAD_KEYS: Mutex<Option<std::collections::HashSet<String>>> = Mutex::new(None);
 

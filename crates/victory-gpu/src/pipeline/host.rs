@@ -482,6 +482,10 @@ impl HostPipeline {
 /// Logs a pipeline that gets no host pipeline, once per reason.
 fn refuse(reason: &'static str, shaders: &[Arc<Shader>]) -> Option<HostPipeline> {
     static SEEN: std::sync::Mutex<Vec<&str>> = std::sync::Mutex::new(Vec::new());
+    // N8 (a): die eine Stelle, an der eine Pipeline verweigert wird, zaehlt fuer
+    // die Sonde (`VICTORY_NOPIPEWHY`), mit Programm-Hash und Grund.
+    crate::nopipe::refused(crate::nopipe::BAU_ABGELEHNT, crate::nopipe::program_of(shaders));
+    crate::nopipe::refused_reason(reason, crate::nopipe::program_of(shaders));
     let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     if !seen.contains(&reason) {
         seen.push(reason);
@@ -1525,6 +1529,13 @@ impl HostPipeline {
             Err(e) => {
                 crate::n12a_fix::refused();
                 tracing::warn!(error = %e, ?shaders, state = %g.describe(), "host pipeline refused");
+                // N8 (a): welches Feld die Ablehnung verursacht hat
+                // (`VICTORY_PSODESER`).
+                crate::psodeser::refused(&host.device, &desc, e.code().0, crate::nopipe::program_of(shaders), "create");
+                crate::nopipe::refused(
+                    crate::nopipe::BAU_ABGELEHNT,
+                    crate::nopipe::program_of(shaders),
+                );
                 host.log_messages();
                 return None;
             }

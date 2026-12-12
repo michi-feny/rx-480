@@ -576,7 +576,11 @@ pub(crate) fn pipeline(
 ) -> windows::core::Result<ID3D12PipelineState> {
     let create = || {
         let _creating = crate::timeline::span("pipeline: create a PSO in the driver");
-        create()
+        // N8 (c): die Zeit je Programm, fuer `VICTORY_SHADERZEIT` (Vorgabe AUS).
+        let began = std::time::Instant::now();
+        let made = create();
+        crate::shaderzeit::took(&LABEL.with(|l| l.borrow().clone()), began.elapsed().as_micros() as u64);
+        made
     };
     let wide = HSTRING::from(name);
     let Some(library) = library() else {
@@ -630,7 +634,10 @@ pub(crate) fn pipeline(
     storing.next("pipeline: store a PSO in the driver library");
     // SAFETY: a live pipeline; a name already stored (a description that
     // differs) is refused, which leaves the library as it was.
-    if unsafe { library.delta.StorePipeline(PCWSTR(wide.as_ptr()), &pso) }.is_ok() {
+    let stored = unsafe { library.delta.StorePipeline(PCWSTR(wide.as_ptr()), &pso) };
+    // N8 (a): was die Bibliothek aus einer gebauten Pipeline gemacht hat.
+    crate::shader_ablage::stored(stored.as_ref().err().map_or(0, |e| e.code().0));
+    if stored.is_ok() {
         library.added.fetch_add(1, Ordering::Relaxed);
     }
     Ok(pso)
