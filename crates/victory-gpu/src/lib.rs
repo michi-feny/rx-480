@@ -55,6 +55,12 @@ mod copy_census;
 pub mod ram_census;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod copystat;
+#[cfg(windows)]
+mod dest_fix;
+#[cfg(windows)]
+mod kopie_grund;
+#[cfg(windows)]
+mod kopiepruefung;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod faultbook;
 #[cfg(windows)]

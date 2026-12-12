@@ -1050,6 +1050,20 @@ pub(crate) fn ensure_state(list: &crate::host::HostList, resource: This, state: 
     }
 }
 
+/// As [`ensure_state`], and the state the copy had **before** (`None`: this list
+/// had not used it yet, so there is nothing to put back). N2, for
+/// `crate::dest_fix`.
+#[cfg(windows)]
+pub(crate) fn ensure_state_before(
+    list: &crate::host::HostList,
+    resource: This,
+    state: u32,
+) -> Option<u32> {
+    let before = list.state_of(resource);
+    ensure_state(list, resource, state);
+    before
+}
+
 #[cfg(windows)]
 const COPY_DEST: u32 = 0x400;
 #[cfg(windows)]
@@ -1430,7 +1444,10 @@ extern "system" fn copy_texture_region(
             SELF_COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             return;
         }
-        ensure_state(list, dst.resource, COPY_DEST);
+        // N2: the destination's copy state, kept and put back only when the
+        // gate below refuses the copy (`VICTORY_COPY_DEST_FIX`, off by default:
+        // `before` then only sets the state, as it always did).
+        let dest_before = crate::dest_fix::before(list, dst.resource, COPY_DEST);
         let mut to_location = dst;
         to_location.resource = to.as_raw().cast_const().cast();
         let host_box = (!source_box.is_null()).then(|| source_box.cast::<D3D12_BOX>());
@@ -1460,8 +1477,12 @@ extern "system" fn copy_texture_region(
             assert!(size_of::<CopyLocation>() == size_of::<D3D12_TEXTURE_COPY_LOCATION>());
         // SAFETY: an open list; both locations in the host's layout, naming
         // live resources; the box is the title's (same layout).
-        unsafe {
-            list.list.CopyTextureRegion(
+        // N2: the bounds gate runs first; a refused copy is not recorded
+        // (`crate::kopiepruefung`).
+        let recorded = unsafe {
+            crate::kopiepruefung::copy(
+                crate::kopiepruefung::Kind::Copy,
+                &list.list,
                 (&raw const to_location).cast(),
                 x,
                 y,
@@ -1470,6 +1491,10 @@ extern "system" fn copy_texture_region(
                 host_box,
             )
         };
+        if !recorded {
+            crate::dest_fix::refused(list, dst.resource, dest_before, "list.rs:1456");
+            return;
+        }
         list.mark_gpu_work();
     }
     #[cfg(not(windows))]
@@ -1534,9 +1559,18 @@ fn read_back(
     // SAFETY: an open list; both locations in the host's layout (asserted
     // in `copy_texture_region`), naming a live texture and our buffer, which
     // the list keeps until it is reset; the box is the title's.
+    // N2: the bounds gate runs first; a refused copy is not recorded.
     unsafe {
-        list.list
-            .CopyTextureRegion((&raw const to).cast(), 0, 0, 0, (&raw const from).cast(), host_box)
+        crate::kopiepruefung::copy(
+            crate::kopiepruefung::Kind::Copy,
+            &list.list,
+            (&raw const to).cast(),
+            0,
+            0,
+            0,
+            (&raw const from).cast(),
+            host_box,
+        )
     };
     list.mark_gpu_work();
     list.defer_read_back(buffer, data, [row as usize, rows as usize, pitch as usize]);

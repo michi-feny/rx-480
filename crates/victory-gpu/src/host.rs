@@ -1460,6 +1460,9 @@ fn conservative_raster_tier(device: &ID3D12Device) -> i32 {
 
 fn create() -> windows::core::Result<Host> {
     crate::switch::log_startup_defaults();
+    // N2: says at the start whether the destination fix of refused copies is
+    // on (nothing when it is off, which is the default).
+    crate::dest_fix::announce();
     // N20: die Schalter, die dieser Prozess wirklich sieht (Vorgabe AUS).
     crate::n20_schalter::report();
     // SAFETY: plain D3D12 object creation with valid descriptions.
@@ -2821,16 +2824,36 @@ fn record_twin_copy(
     );
     // SAFETY: an open list and live resources; the buffer was made as big
     // as these footprints, and rests in the common state between copies.
+    // N2: every one of these copies goes through the bounds gate
+    // (`crate::kopiepruefung`); a refused one is not recorded.
     unsafe {
         list.ResourceBarrier(&[transition(through, common, dest)]);
         for (i, row) in rows.iter().enumerate() {
             let index = first_from + i as u32;
-            list.CopyTextureRegion(&placed(row), 0, 0, 0, &subresource(from, index), None);
+            crate::kopiepruefung::copy(
+                crate::kopiepruefung::Kind::Twin,
+                list,
+                &placed(row),
+                0,
+                0,
+                0,
+                &subresource(from, index),
+                None,
+            );
         }
         list.ResourceBarrier(&[transition(through, dest, source)]);
         for (i, row) in rows.iter().enumerate() {
             let index = first_to + i as u32;
-            list.CopyTextureRegion(&subresource(to, index), 0, 0, 0, &placed(row), None);
+            crate::kopiepruefung::copy(
+                crate::kopiepruefung::Kind::Twin,
+                list,
+                &subresource(to, index),
+                0,
+                0,
+                0,
+                &placed(row),
+                None,
+            );
         }
         list.ResourceBarrier(&[transition(through, source, common)]);
     }
@@ -7394,7 +7417,17 @@ impl Host {
                 allocator.Reset()?;
                 list.Reset(&allocator, None)?;
                 for (shadow, lo, hi, at) in check.as_ref().map_or(&pieces, |c| &c.copies) {
-                    list.CopyBufferRegion(&buffer, *at, &shadow.buffer, *lo as u64, (*hi - *lo) as u64);
+                    // N2: the bounds gate of the buffer side (`crate::kopiepruefung`);
+                    // a refused copy is not recorded.
+                    crate::kopiepruefung::buffer(
+                        crate::kopiepruefung::Kind::Copy,
+                        &list,
+                        &buffer,
+                        *at,
+                        &shadow.buffer,
+                        *lo as u64,
+                        (*hi - *lo) as u64,
+                    );
                 }
                 list.Close()?;
                 let lists = [Some(list.cast::<ID3D12CommandList>()?)];
@@ -10321,6 +10354,17 @@ impl HostList {
                 (before != wanted).then_some((texture, before))
             }
         }
+    }
+
+    /// The state this list last recorded for a title texture's host copy
+    /// (`None`: this list has not used that copy yet). Read only — it records
+    /// no barrier and changes no state. N2, for `crate::dest_fix`.
+    pub(crate) fn state_of(&self, resource: crate::object::This) -> Option<u32> {
+        let copy = crate::resource::host_copy(resource)?;
+        let states = self.states.lock().unwrap_or_else(|e| e.into_inner());
+        states
+            .get(&(std::sync::Arc::as_ptr(&copy) as usize))
+            .map(|(_, last, _)| *last)
     }
 
     /// Moves host texture `copy` to `wanted` (a host state) in this list,

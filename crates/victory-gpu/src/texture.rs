@@ -381,18 +381,36 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
     list.note_op(|| format!("alias copy of {source:?} into {placed:?}"));
     // SAFETY: an open list and live resources; the buffer is as big as
     // the footprints and rests in the common state between copies.
+    // N2: the bounds gate runs first (`Kind::Alias`); a refused copy is not
+    // recorded.
     unsafe {
         list.list
             .ResourceBarrier(&[crate::host::transition(&through.buffer, common, written)]);
         for (index, (of_written, _)) in through.parts.iter().enumerate() {
-            list.list
-                .CopyTextureRegion(&rows(of_written), 0, 0, 0, &part(from, index), None);
+            crate::kopiepruefung::copy(
+                crate::kopiepruefung::Kind::Alias,
+                &list.list,
+                &rows(of_written),
+                0,
+                0,
+                0,
+                &part(from, index),
+                None,
+            );
         }
         list.list
             .ResourceBarrier(&[crate::host::transition(&through.buffer, written, read)]);
         for (index, (_, of_read)) in through.parts.iter().enumerate() {
-            list.list
-                .CopyTextureRegion(&part(to, index), 0, 0, 0, &rows(of_read), None);
+            crate::kopiepruefung::copy(
+                crate::kopiepruefung::Kind::Alias,
+                &list.list,
+                &part(to, index),
+                0,
+                0,
+                0,
+                &rows(of_read),
+                None,
+            );
         }
         list.list
             .ResourceBarrier(&[crate::host::transition(&through.buffer, read, common)]);
@@ -1323,7 +1341,21 @@ impl PreludeUpload {
                 },
             };
             // SAFETY: an open prelude list; both locations name live resources.
-            unsafe { cmd_list.CopyTextureRegion(&to, 0, 0, 0, &from, None) };
+            // N2: the bounds gate runs first (this is the `CopyTextureRegion`
+            // the prelude records right before the list runs); a refused copy
+            // is not recorded.
+            unsafe {
+                crate::kopiepruefung::copy(
+                    crate::kopiepruefung::Kind::Copy,
+                    cmd_list,
+                    &to,
+                    0,
+                    0,
+                    0,
+                    &from,
+                    None,
+                )
+            };
         }
     }
 }
