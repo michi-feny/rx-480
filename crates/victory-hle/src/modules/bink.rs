@@ -29,16 +29,79 @@
 //!
 //! Values of `VICTORY_SKIP_MOVIES`: unset, empty or `0` is off, `1` skips
 //! movies that do not loop, `all` skips those that loop as well (once each).
+//!
+//! # `VICTORY_BINK_LOG`: does the title open a movie at all?
+//!
+//! The shortcut above only tells whether a movie was **skipped**; it says
+//! nothing about whether one was ever opened. Without the switch nothing of
+//! the library is wrapped, so a run that never reaches a movie and a run that
+//! plays one look the same in the log. The probe closes that blind spot: with
+//! `VICTORY_BINK_LOG=1` it wraps `BinkOpen` (and `BinkOpenWithOptions`) and
+//! writes one line per call, and with `=2` one more per `BinkWait` and
+//! `BinkClose`. Every probe wrapper forwards the title's arguments and the
+//! library's answer unchanged; it decides nothing and drops no frame. A counter
+//! line follows every 10 s on `stderr`. Unset, empty or `0` is off, the same as
+//! for the shortcut.
 
-use std::collections::HashMap;
-use std::ffi::c_void;
+use std::collections::{HashMap, HashSet};
+use std::ffi::{c_char, c_void, CStr};
 use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::time::Duration;
 
 use victory_loader::{ImportResolver, Provenance, Resolution};
 use victory_pe::ImportSymbol;
 
 /// The environment variable that turns the shortcut on.
 pub const SWITCH: &str = "VICTORY_SKIP_MOVIES";
+
+/// The environment variable that turns the open/wait/close trace on.
+pub const LOG_SWITCH: &str = "VICTORY_BINK_LOG";
+
+/// How much of the library's traffic [`LOG_SWITCH`] writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LogLevel {
+    /// Nothing is written (the default).
+    Off,
+    /// One line per `BinkOpen` / `BinkOpenWithOptions`.
+    Opens,
+    /// Those lines, and one per `BinkWait` and `BinkClose`.
+    Pacing,
+}
+
+impl LogLevel {
+    /// The level a value of [`LOG_SWITCH`] names; `None` if it names none.
+    pub fn parse(value: &str) -> Option<LogLevel> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "" | "0" | "off" | "false" | "no" => Some(LogLevel::Off),
+            "1" | "on" | "true" | "yes" => Some(LogLevel::Opens),
+            "2" | "all" => Some(LogLevel::Pacing),
+            _ => None,
+        }
+    }
+
+    /// From [`LOG_SWITCH`]; off when unset or not understood (the latter warns).
+    pub fn from_env() -> LogLevel {
+        let Some(value) = std::env::var_os(LOG_SWITCH) else {
+            return LogLevel::Off;
+        };
+        let value = value.to_string_lossy();
+        LogLevel::parse(&value).unwrap_or_else(|| {
+            tracing::warn!(
+                "{LOG_SWITCH}={value} is not understood (use 0, 1 or 2); the movie call trace stays off"
+            );
+            LogLevel::Off
+        })
+    }
+
+    /// How the level is spelled in the environment.
+    fn label(self) -> &'static str {
+        match self {
+            LogLevel::Off => "0",
+            LogLevel::Opens => "1",
+            LogLevel::Pacing => "2",
+        }
+    }
+}
 
 /// A Bink handle (`HBINK`).
 type Bink = *mut c_void;
@@ -137,6 +200,228 @@ unsafe fn read_info(bink: Bink) -> MovieInfo {
         height: field(1),
         frames: field(2),
         frame: field(3),
+    }
+}
+
+/// The path a `BinkOpen` was given (`NULL` when it was given none).
+///
+/// # Safety
+/// `name` is a NUL-terminated string, as the library's function expects.
+unsafe fn path_of(name: *const c_char) -> String {
+    if name.is_null() {
+        return "NULL".to_string();
+    }
+    // SAFETY: a NUL-terminated path, as the title passed it to the library.
+    unsafe { CStr::from_ptr(name) }
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// The library's own functions the probe forwards to (the argument lists the
+/// executable calls them with).
+#[derive(Clone, Copy)]
+struct ProbeApi {
+    open: unsafe extern "system" fn(*const c_char, u32) -> Bink,
+    open_with_options: Option<unsafe extern "system" fn(*const c_char, u32, *mut c_void) -> Bink>,
+    wait: unsafe extern "system" fn(Bink) -> i32,
+    close: unsafe extern "system" fn(Bink),
+}
+
+/// How often the counter line is written.
+const COUNTER_PERIOD_SECS: u64 = 10;
+
+/// What the counter line counts.
+#[derive(Default)]
+struct Counters {
+    /// Movies open right now.
+    open: u64,
+    /// Opens that returned a handle.
+    opened: u64,
+    /// Closes seen since the start.
+    closed: u64,
+    /// Open movies the title has asked `BinkWait` about (they are paced).
+    running: HashSet<usize>,
+}
+
+/// The movie call trace behind [`LOG_SWITCH`]: it writes what the title asks
+/// the library and forwards every call unchanged.
+pub struct Probe {
+    level: LogLevel,
+    api: ProbeApi,
+    counters: Mutex<Counters>,
+}
+
+impl Probe {
+    /// A probe over the library's exports by name (`exports`), or `None` if
+    /// the library has no `BinkOpen`, `BinkWait` or `BinkClose`.
+    pub fn from_exports(
+        level: LogLevel,
+        exports: &dyn Fn(&str) -> Option<usize>,
+    ) -> Option<Probe> {
+        let (open, wait, close) = (
+            exports("BinkOpen")?,
+            exports("BinkWait")?,
+            exports("BinkClose")?,
+        );
+        let open_with_options = exports("BinkOpenWithOptions");
+        // SAFETY: each address is the library's export of that name, which
+        // takes the arguments declared in `ProbeApi` (RAD's public header).
+        let api = unsafe {
+            ProbeApi {
+                open: std::mem::transmute::<
+                    usize,
+                    unsafe extern "system" fn(*const c_char, u32) -> Bink,
+                >(open),
+                open_with_options: open_with_options.map(|address| {
+                    std::mem::transmute::<
+                        usize,
+                        unsafe extern "system" fn(*const c_char, u32, *mut c_void) -> Bink,
+                    >(address)
+                }),
+                wait: std::mem::transmute::<usize, unsafe extern "system" fn(Bink) -> i32>(wait),
+                close: std::mem::transmute::<usize, unsafe extern "system" fn(Bink)>(close),
+            }
+        };
+        eprintln!(
+            "bink: probe an ({LOG_SWITCH}={}), Zaehlerzeile je {COUNTER_PERIOD_SECS} s",
+            level.label()
+        );
+        Some(Probe {
+            level,
+            api,
+            counters: Mutex::new(Counters::default()),
+        })
+    }
+
+    fn counters(&self) -> MutexGuard<'_, Counters> {
+        self.counters.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// `BinkOpen`: forward, then write the line and count.
+    ///
+    /// # Safety
+    /// As the library's function.
+    unsafe fn open(&self, name: *const c_char, flags: u32) -> Bink {
+        // SAFETY: forwarded with the title's arguments.
+        let handle = unsafe { (self.api.open)(name, flags) };
+        self.note_open(name, handle);
+        handle
+    }
+
+    /// `BinkOpenWithOptions`: forward, then write the line and count.
+    ///
+    /// # Safety
+    /// As the library's function.
+    unsafe fn open_with_options(
+        &self,
+        name: *const c_char,
+        flags: u32,
+        options: *mut c_void,
+    ) -> Bink {
+        let Some(open) = self.api.open_with_options else {
+            return std::ptr::null_mut();
+        };
+        // SAFETY: forwarded with the title's arguments.
+        let handle = unsafe { open(name, flags, options) };
+        self.note_open(name, handle);
+        handle
+    }
+
+    /// `BinkWait`: write the line and count, then forward.
+    ///
+    /// # Safety
+    /// As the library's function.
+    unsafe fn wait(&self, bink: Bink) -> i32 {
+        // SAFETY: forwarded with the title's argument.
+        let answer = unsafe { (self.api.wait)(bink) };
+        self.note_wait(bink, answer);
+        answer
+    }
+
+    /// `BinkClose`: write the line and count, then forward. The handle is read
+    /// while it is still alive.
+    ///
+    /// # Safety
+    /// As the library's function.
+    unsafe fn close(&self, bink: Bink) {
+        self.note_close(bink);
+        // SAFETY: forwarded with the title's argument.
+        unsafe { (self.api.close)(bink) }
+    }
+
+    /// The line an open call writes, given what the library answered.
+    fn open_line(&self, name: *const c_char, handle: Bink) -> String {
+        // SAFETY: the title's path as the library got it; a handle the library
+        // has just returned is a live `BINK`.
+        let (path, info) = unsafe {
+            (
+                path_of(name),
+                (!handle.is_null()).then(|| read_info(handle)),
+            )
+        };
+        let frames = info.map_or(0, |i| i.frames);
+        let size = info.map_or_else(|| "0x0".to_string(), |i| format!("{}x{}", i.width, i.height));
+        format!(
+            "binkopen datei={path} handle=0x{:x} ergebnis={} rahmen={frames} groesse={size}",
+            handle as usize,
+            u8::from(!handle.is_null())
+        )
+    }
+
+    fn note_open(&self, name: *const c_char, handle: Bink) {
+        eprintln!("{}", self.open_line(name, handle));
+        let mut counters = self.counters();
+        if !handle.is_null() {
+            counters.opened += 1;
+            counters.open += 1;
+        }
+    }
+
+    /// `answer` is what the title got back: nonzero means "not due yet".
+    fn note_wait(&self, bink: Bink, answer: i32) {
+        if self.level >= LogLevel::Pacing {
+            eprintln!(
+                "binkwait handle=0x{:x} fertig={}",
+                bink as usize,
+                u8::from(answer == 0)
+            );
+        }
+        if !bink.is_null() {
+            self.counters().running.insert(bink as usize);
+        }
+    }
+
+    fn note_close(&self, bink: Bink) {
+        if self.level >= LogLevel::Pacing {
+            // SAFETY: the handle is still live; the library closes it after
+            // this line.
+            let frame = if bink.is_null() {
+                0
+            } else {
+                let info = unsafe { read_info(bink) };
+                info.frame
+            };
+            eprintln!("binkclose handle=0x{:x} rahmen={frame}", bink as usize);
+        }
+        if !bink.is_null() {
+            let mut counters = self.counters();
+            counters.closed += 1;
+            counters.open = counters.open.saturating_sub(1);
+            counters.running.remove(&(bink as usize));
+        }
+    }
+
+    /// The counter line: open now, opened, closed, and how many of the open
+    /// movies the title paces with `BinkWait`.
+    fn counter_line(&self) {
+        let counters = self.counters();
+        eprintln!(
+            "bink: offen={} geoeffnet={} geschlossen={} laeuft={}",
+            counters.open,
+            counters.opened,
+            counters.closed,
+            counters.running.len()
+        );
     }
 }
 
@@ -306,6 +591,92 @@ fn skipper() -> Option<&'static Skipper> {
     SKIPPER.get().and_then(Option::as_ref)
 }
 
+static PROBE: OnceLock<Option<Probe>> = OnceLock::new();
+
+/// The [`LogLevel`], read once: the environment does not change during a run.
+fn log_level() -> LogLevel {
+    static LEVEL: OnceLock<LogLevel> = OnceLock::new();
+    *LEVEL.get_or_init(LogLevel::from_env)
+}
+
+/// The probe at `level`, made on first use; `None` when the trace is off or
+/// the library lacks the functions it forwards to.
+fn probe_at(
+    level: LogLevel,
+    exports: &dyn Fn(&str) -> Option<usize>,
+) -> Option<&'static Probe> {
+    if level == LogLevel::Off {
+        return None;
+    }
+    PROBE
+        .get_or_init(|| {
+            let probe = Probe::from_exports(level, exports);
+            if probe.is_some() {
+                start_counter_thread();
+            }
+            probe
+        })
+        .as_ref()
+}
+
+/// Writes the counter line every [`COUNTER_PERIOD_SECS`] until the process
+/// ends. It only reads the probe's counters.
+fn start_counter_thread() {
+    std::thread::Builder::new()
+        .name("bink-probe".to_string())
+        .spawn(|| loop {
+            std::thread::sleep(Duration::from_secs(COUNTER_PERIOD_SECS));
+            if let Some(probe) = PROBE.get().and_then(Option::as_ref) {
+                probe.counter_line();
+            }
+        })
+        .ok();
+}
+
+// The probe's wrappers: they write their line and forward the call and its
+// answer unchanged. They are only bound while a probe exists.
+
+unsafe extern "system" fn open_hook(name: *const c_char, flags: u32) -> Bink {
+    match PROBE.get().and_then(Option::as_ref) {
+        // SAFETY: the title's own call.
+        Some(probe) => unsafe { probe.open(name, flags) },
+        None => {
+            eprintln!("bink: BinkOpen wrapper without a probe");
+            std::ptr::null_mut()
+        }
+    }
+}
+
+unsafe extern "system" fn open_with_options_hook(
+    name: *const c_char,
+    flags: u32,
+    options: *mut c_void,
+) -> Bink {
+    match PROBE.get().and_then(Option::as_ref) {
+        // SAFETY: the title's own call.
+        Some(probe) => unsafe { probe.open_with_options(name, flags, options) },
+        None => {
+            eprintln!("bink: BinkOpenWithOptions wrapper without a probe");
+            std::ptr::null_mut()
+        }
+    }
+}
+
+unsafe extern "system" fn probe_wait_hook(bink: Bink) -> i32 {
+    match PROBE.get().and_then(Option::as_ref) {
+        // SAFETY: the title's own call.
+        Some(probe) => unsafe { probe.wait(bink) },
+        None => 0,
+    }
+}
+
+unsafe extern "system" fn probe_close_hook(bink: Bink) {
+    if let Some(probe) = PROBE.get().and_then(Option::as_ref) {
+        // SAFETY: the title's own call.
+        unsafe { probe.close(bink) }
+    }
+}
+
 unsafe extern "system" fn set_will_loop_hook(bink: Bink, will_loop: i32) {
     if let Some(skipper) = skipper() {
         // SAFETY: the title's own call.
@@ -315,7 +686,14 @@ unsafe extern "system" fn set_will_loop_hook(bink: Bink, will_loop: i32) {
 
 unsafe extern "system" fn wait_hook(bink: Bink) -> i32 {
     // SAFETY: the title's own call.
-    skipper().map_or(0, |skipper| unsafe { skipper.wait(bink) })
+    let answer = skipper().map_or(0, |skipper| unsafe { skipper.wait(bink) });
+    // With the shortcut on, the trace's pacing lines are written here, so
+    // they show the answer the title got (0 for a skipped movie). The probe
+    // was made when this import was bound.
+    if let Some(probe) = PROBE.get().and_then(Option::as_ref) {
+        probe.note_wait(bink, answer);
+    }
+    answer
 }
 
 unsafe extern "system" fn next_frame_hook(bink: Bink) {
@@ -326,6 +704,9 @@ unsafe extern "system" fn next_frame_hook(bink: Bink) {
 }
 
 unsafe extern "system" fn close_hook(bink: Bink) {
+    if let Some(probe) = PROBE.get().and_then(Option::as_ref) {
+        probe.note_close(bink);
+    }
     if let Some(skipper) = skipper() {
         // SAFETY: the title's own call.
         unsafe { skipper.close(bink) }
@@ -343,8 +724,48 @@ pub fn wrap_import(
     address: usize,
     exports: &dyn Fn(&str) -> Option<usize>,
 ) -> usize {
-    if mode == SkipMode::Off || !is_bink_dll(dll) {
+    wrap_import_at(log_level(), mode, dll, name, address, exports)
+}
+
+/// [`wrap_import`] for a given [`LogLevel`].
+fn wrap_import_at(
+    level: LogLevel,
+    mode: SkipMode,
+    dll: &str,
+    name: &str,
+    address: usize,
+    exports: &dyn Fn(&str) -> Option<usize>,
+) -> usize {
+    if !is_bink_dll(dll) {
         return address;
+    }
+    let probe = probe_at(level, exports);
+    // The trace's own wrappers; they decide nothing.
+    match name {
+        "BinkOpen" if probe.is_some() => {
+            return open_hook as unsafe extern "system" fn(*const c_char, u32) -> Bink as usize;
+        }
+        "BinkOpenWithOptions" if probe.is_some_and(|p| p.api.open_with_options.is_some()) => {
+            return open_with_options_hook as unsafe extern "system" fn(
+                *const c_char,
+                u32,
+                *mut c_void,
+            ) -> Bink as usize;
+        }
+        _ => {}
+    }
+    if mode == SkipMode::Off {
+        // Without the shortcut only the pacing lines of a level-2 trace need
+        // a wrapper of their own.
+        return match (name, probe.map(|probe| probe.level)) {
+            ("BinkWait", Some(LogLevel::Pacing)) => {
+                probe_wait_hook as unsafe extern "system" fn(Bink) -> i32 as usize
+            }
+            ("BinkClose", Some(LogLevel::Pacing)) => {
+                probe_close_hook as unsafe extern "system" fn(Bink) as usize
+            }
+            _ => address,
+        };
     }
     let hook = match name {
         "BinkSetWillLoop" => set_will_loop_hook as unsafe extern "system" fn(Bink, i32) as usize,
@@ -368,6 +789,7 @@ pub struct SkipMovies<'a> {
     inner: &'a dyn ImportResolver,
     exports: Exports<'a>,
     mode: SkipMode,
+    level: LogLevel,
 }
 
 impl<'a> SkipMovies<'a> {
@@ -387,6 +809,7 @@ impl<'a> SkipMovies<'a> {
             inner,
             exports,
             mode,
+            level: log_level(),
         }
     }
 
@@ -415,8 +838,8 @@ impl ImportResolver for SkipMovies<'_> {
                     provenance: Provenance::Title,
                 },
                 ImportSymbol::Name { name, .. },
-            ) if self.mode != SkipMode::Off => Resolution::Found {
-                address: wrap_import(self.mode, dll, name, address, &|export| {
+            ) if self.mode != SkipMode::Off || self.level != LogLevel::Off => Resolution::Found {
+                address: wrap_import_at(self.level, self.mode, dll, name, address, &|export| {
                     (self.exports)(dll, export)
                 }),
                 provenance: Provenance::Title,
@@ -904,5 +1327,243 @@ mod tests {
             ),
             0x1234
         );
+    }
+
+    // ---- VICTORY_BINK_LOG: the open/wait/close trace ----
+
+    /// The four fields the trace reads from a live handle.
+    #[repr(C)]
+    struct FakeBink {
+        width: u32,
+        height: u32,
+        frames: u32,
+        frame: u32,
+    }
+
+    /// A fake `BINK` in real memory (the trace reads it).
+    fn fake_handle() -> Bink {
+        static HANDLE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        *HANDLE.get_or_init(|| {
+            let handle = Box::new(FakeBink {
+                width: 1920,
+                height: 1080,
+                frames: FRAMES,
+                frame: 1,
+            });
+            Box::into_raw(handle) as usize
+        }) as Bink
+    }
+
+    unsafe extern "system" fn fake_open(name: *const c_char, flags: u32) -> Bink {
+        let path = if name.is_null() {
+            "NULL".to_string()
+        } else {
+            // SAFETY: the callers pass a NUL-terminated path or a null one.
+            unsafe { CStr::from_ptr(name) }
+                .to_string_lossy()
+                .into_owned()
+        };
+        note(format!("open {path} {flags}"));
+        fake_handle()
+    }
+
+    unsafe extern "system" fn fake_open_with_options(
+        name: *const c_char,
+        flags: u32,
+        _: *mut c_void,
+    ) -> Bink {
+        // SAFETY: as `fake_open`.
+        unsafe { fake_open(name, flags) }
+    }
+
+    /// The fake library's exports as the trace looks them up.
+    fn fake_probe_exports() -> HashMap<&'static str, usize> {
+        HashMap::from([
+            (
+                "BinkOpen",
+                fake_open as unsafe extern "system" fn(*const c_char, u32) -> Bink as usize,
+            ),
+            (
+                "BinkOpenWithOptions",
+                fake_open_with_options
+                    as unsafe extern "system" fn(*const c_char, u32, *mut c_void) -> Bink
+                    as usize,
+            ),
+            (
+                "BinkWait",
+                fake_wait as unsafe extern "system" fn(Bink) -> i32 as usize,
+            ),
+            (
+                "BinkClose",
+                fake_close as unsafe extern "system" fn(Bink) as usize,
+            ),
+        ])
+    }
+
+    fn probe_over_fakes(level: LogLevel) -> Probe {
+        let all = fake_probe_exports();
+        let found = |name: &str| all.get(name).copied();
+        Probe::from_exports(level, &found).expect("the fakes have every export")
+    }
+
+    #[test]
+    fn log_level_values() {
+        for off in ["", "0", "off", " 0 ", "False"] {
+            assert_eq!(LogLevel::parse(off), Some(LogLevel::Off), "{off:?}");
+        }
+        for opens in ["1", "on", "true", "YES"] {
+            assert_eq!(LogLevel::parse(opens), Some(LogLevel::Opens), "{opens:?}");
+        }
+        for pacing in ["2", "all"] {
+            assert_eq!(LogLevel::parse(pacing), Some(LogLevel::Pacing), "{pacing:?}");
+        }
+        assert_eq!(LogLevel::parse("3"), None);
+        assert_eq!(LogLevel::parse("yes please"), None);
+    }
+
+    #[test]
+    fn an_open_line_names_the_file_the_handle_and_the_size() {
+        let probe = probe_over_fakes(LogLevel::Opens);
+        let path = std::ffi::CString::new("movies/intro.bik").unwrap();
+        // SAFETY: a real path; the fake open answers a live handle.
+        let handle = unsafe { probe.open(path.as_ptr(), 0x42) };
+        assert_eq!(calls(), ["open movies/intro.bik 66"]);
+        assert_eq!(
+            probe.open_line(path.as_ptr(), handle),
+            format!(
+                "binkopen datei=movies/intro.bik handle=0x{:x} ergebnis=1 rahmen={FRAMES} \
+                 groesse=1920x1080",
+                handle as usize
+            )
+        );
+        assert_eq!(
+            probe.open_line(std::ptr::null(), std::ptr::null_mut()),
+            "binkopen datei=NULL handle=0x0 ergebnis=0 rahmen=0 groesse=0x0"
+        );
+    }
+
+    #[test]
+    fn the_trace_counts_opens_waits_and_closes() {
+        let probe = probe_over_fakes(LogLevel::Pacing);
+        // SAFETY: the fakes take any arguments.
+        unsafe {
+            let handle = probe.open(std::ptr::null(), 0);
+            probe.wait(handle);
+            {
+                let c = probe.counters();
+                assert_eq!((c.open, c.opened, c.closed, c.running.len()), (1, 1, 0, 1));
+            }
+            probe.close(handle);
+        }
+        let c = probe.counters();
+        assert_eq!((c.open, c.opened, c.closed, c.running.len()), (0, 1, 1, 0));
+        drop(c);
+        // A failed open is no close and nothing open.
+        assert!(
+            probe
+                .open_line(std::ptr::null(), std::ptr::null_mut())
+                .contains("ergebnis=0 rahmen=0 groesse=0x0")
+        );
+    }
+
+    #[test]
+    fn the_trace_forwards_every_answer_unchanged() {
+        let probe = probe_over_fakes(LogLevel::Pacing);
+        // SAFETY: the fakes take any arguments.
+        unsafe {
+            // The fake's handle comes back as it is, and `BinkWait`'s answer
+            // (1 from the fake) as well.
+            assert_eq!(probe.open(std::ptr::null(), 0), fake_handle());
+            assert_eq!(probe.wait(fake_handle()), 1);
+        }
+    }
+
+    #[test]
+    fn the_trace_binds_the_open_imports_and_leaves_the_rest_alone() {
+        let all = fake_probe_exports();
+        let found = |name: &str| all.get(name).copied();
+        let open_hook = open_hook as unsafe extern "system" fn(*const c_char, u32) -> Bink as usize;
+        // Off: not one address changes, whatever the library has.
+        for name in ["BinkOpen", "BinkOpenWithOptions", "BinkWait", "BinkClose"] {
+            assert_eq!(
+                wrap_import_at(LogLevel::Off, SkipMode::Off, "bink2test.dll", name, 0x1234, &found),
+                0x1234,
+                "{name}"
+            );
+        }
+        // Level 1: the two opens change, the pacing calls do not.
+        assert_eq!(
+            wrap_import_at(
+                LogLevel::Opens,
+                SkipMode::Off,
+                "bink2test.dll",
+                "BinkOpen",
+                0x1234,
+                &found
+            ),
+            open_hook
+        );
+        assert_eq!(
+            wrap_import_at(
+                LogLevel::Opens,
+                SkipMode::Off,
+                "bink2test.dll",
+                "BinkOpenWithOptions",
+                0x1234,
+                &found
+            ),
+            open_with_options_hook as unsafe extern "system" fn(
+                *const c_char,
+                u32,
+                *mut c_void
+            ) -> Bink as usize
+        );
+        for name in ["BinkWait", "BinkClose", "BinkNextFrame", "BinkSetWillLoop"] {
+            assert_eq!(
+                wrap_import_at(
+                    LogLevel::Opens,
+                    SkipMode::Off,
+                    "bink2test.dll",
+                    name,
+                    0x1234,
+                    &found
+                ),
+                0x1234,
+                "{name}"
+            );
+        }
+        // Only a movie library is touched.
+        assert_eq!(
+            wrap_import_at(
+                LogLevel::Opens,
+                SkipMode::Off,
+                "xmem.dll",
+                "BinkOpen",
+                0x1234,
+                &found
+            ),
+            0x1234
+        );
+    }
+
+    #[test]
+    fn the_trace_needs_the_librarys_open_wait_and_close() {
+        let all = fake_probe_exports();
+        let level = LogLevel::Opens;
+        for missing in ["BinkOpen", "BinkWait", "BinkClose"] {
+            let found = |name: &str| all.get(name).copied().filter(|_| name != missing);
+            assert!(
+                Probe::from_exports(level, &found).is_none(),
+                "without {missing}"
+            );
+        }
+        // Without `BinkOpenWithOptions` the rest of the trace still works.
+        let found = |name: &str| {
+            all.get(name)
+                .copied()
+                .filter(|_| name != "BinkOpenWithOptions")
+        };
+        let probe = Probe::from_exports(level, &found).expect("the essential three are there");
+        assert!(probe.api.open_with_options.is_none());
     }
 }
