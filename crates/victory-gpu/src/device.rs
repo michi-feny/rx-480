@@ -357,9 +357,9 @@ fn feature_levels(data: *mut c_void) -> HRESULT {
 /// shortcut: not implemented. Answering `S_OK` here without making the
 /// pipeline would hand the title whatever its stack held as an object.
 extern "system" fn unknown_pipeline<const SLOT: usize>(
-    _: This,
+    device: This,
     desc: *const u8,
-    _iid: *const Iid,
+    iid: *const Iid,
     out: *mut This,
 ) -> HRESULT {
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -395,6 +395,12 @@ extern "system" fn unknown_pipeline<const SLOT: usize>(
             first_points_at = format_args!("{first:x?}"),
             "a pipeline creation method that is not implemented: the title goes without this pipeline"
         );
+    }
+    // N21: what the description holds, and behind `VICTORY_STROM_1C8` /
+    // `VICTORY_STROM_NEW` the pipeline from it (`n21_strom.rs`). Without a
+    // switch this answers `None` and the line below stands, word for word.
+    if let Some(answer) = crate::n21_strom::on_call(SLOT, device, desc, iid, out) {
+        return answer;
     }
     E_NOTIMPL
 }

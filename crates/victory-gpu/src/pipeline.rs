@@ -956,6 +956,29 @@ pub(crate) extern "system" fn create_stream(
     )
 }
 
+/// N21: a subobject type as [`subobject`] reads it — its size and, for a
+/// shader, its stage — so a description's reader can check a stream before
+/// handing it over.
+pub(crate) fn subobject_of(kind: u32) -> Option<(usize, Option<&'static str>)> {
+    subobject(kind)
+}
+
+/// N21: a pipeline from a stream already in hand (the console's `0x1c8` and
+/// `0x218` descriptions, `n21_strom`): the same path as [`create_stream`],
+/// without naming `StreamDesc`'s fields from outside this module.
+pub(crate) fn create_stream_of(
+    device: This,
+    stream: &[u8],
+    iid: *const Iid,
+    out: *mut This,
+) -> HRESULT {
+    let desc = StreamDesc {
+        size: stream.len(),
+        stream: stream.as_ptr(),
+    };
+    create_stream(device, std::ptr::from_ref(&desc), iid, out)
+}
+
 extern "system" fn query(this: This, iid: *const Iid, out: *mut This) -> HRESULT {
     let found = object::is(iid, &PIPELINE_IIDS).then_some(this);
     object::answer(PIPELINE, iid, found, out)
